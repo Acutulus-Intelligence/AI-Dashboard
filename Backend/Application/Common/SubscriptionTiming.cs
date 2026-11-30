@@ -7,8 +7,9 @@ public static class SubscriptionTiming
 {
     /// <summary>
     /// Access is kept for a short while after the local period end so a renewal webhook that is
-    /// a few seconds or minutes late cannot lock out a paying customer. Checkout guards do not
-    /// use this window, so a second subscription can never be started inside it.
+    /// a few seconds or minutes late cannot lock out a paying customer. Checkout guards use the
+    /// same window, so a second subscription can never be started while a renewal may still
+    /// arrive.
     /// </summary>
     public static readonly TimeSpan RenewalGrace = TimeSpan.FromMinutes(15);
 

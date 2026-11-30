@@ -1,3 +1,4 @@
+using Application.Common;
 using Application.DTos.Request;
 using Application.DTos.Response;
 using Application.Interfaces;
@@ -160,11 +161,12 @@ public class AdminService : IAdminService
         decimal newPrice,
         CancellationToken ct)
     {
+        var now = DateTime.UtcNow;
+        var cutoff = now - SubscriptionTiming.RenewalGrace;
+
         var userSubscriptions = await _db.UserSubscriptions
-            .Where(s => s.PlanId == planId &&
-                s.BillingPeriod == billingPeriod &&
-                (s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                (s.EndDate == null || s.EndDate > DateTime.UtcNow))
+            .Where(s => s.PlanId == planId && s.BillingPeriod == billingPeriod)
+            .Where(SubscriptionQueries.IsActiveUser(cutoff))
             .ToListAsync(ct);
 
         foreach (var subscription in userSubscriptions)
@@ -174,14 +176,12 @@ public class AdminService : IAdminService
                     subscription.StripeSubscriptionId, newPriceId, "none", ct);
 
             subscription.NextPrice = newPrice;
-            subscription.NextPriceEffectiveDate = subscription.EndDate ?? DateTime.UtcNow.AddMonths(1);
+            subscription.NextPriceEffectiveDate = subscription.EndDate ?? now.AddMonths(1);
         }
 
         var companySubscriptions = await _db.CompanySubscriptions
-            .Where(s => s.PlanId == planId &&
-                s.BillingPeriod == billingPeriod &&
-                (s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                (s.EndDate == null || s.EndDate > DateTime.UtcNow))
+            .Where(s => s.PlanId == planId && s.BillingPeriod == billingPeriod)
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
             .ToListAsync(ct);
 
         foreach (var subscription in companySubscriptions)
@@ -191,7 +191,7 @@ public class AdminService : IAdminService
                     subscription.StripeSubscriptionId, newPriceId, "none", ct);
 
             subscription.NextPrice = newPrice;
-            subscription.NextPriceEffectiveDate = subscription.EndDate ?? DateTime.UtcNow.AddMonths(1);
+            subscription.NextPriceEffectiveDate = subscription.EndDate ?? now.AddMonths(1);
         }
     }
 
@@ -253,11 +253,11 @@ public class AdminService : IAdminService
         if (target.UserType != source.UserType)
             throw new InvalidOperationException("Target plan must be the same type.");
 
+        var cutoff = DateTime.UtcNow - SubscriptionTiming.RenewalGrace;
+
         var userSubscriptions = await _db.UserSubscriptions
-            .Where(s => s.PlanId == sourcePlanId &&
-                (s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                (s.EndDate == null || s.EndDate > DateTime.UtcNow) &&
-                !s.CancelAtPeriodEnd)
+            .Where(s => s.PlanId == sourcePlanId && !s.CancelAtPeriodEnd)
+            .Where(SubscriptionQueries.IsActiveUser(cutoff))
             .ToListAsync(ct);
 
         foreach (var subscription in userSubscriptions)
@@ -275,10 +275,8 @@ public class AdminService : IAdminService
         }
 
         var companySubscriptions = await _db.CompanySubscriptions
-            .Where(s => s.PlanId == sourcePlanId &&
-                (s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                (s.EndDate == null || s.EndDate > DateTime.UtcNow) &&
-                !s.CancelAtPeriodEnd)
+            .Where(s => s.PlanId == sourcePlanId && !s.CancelAtPeriodEnd)
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
             .ToListAsync(ct);
 
         foreach (var subscription in companySubscriptions)

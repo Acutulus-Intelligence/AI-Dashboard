@@ -120,6 +120,11 @@ public sealed class FakePaymentService : IPaymentService
         throw new InvalidOperationException("Unknown webhook session body.");
     }
 
+    /// <summary>
+    /// Queues an invoice.paid event. <paramref name="currentPeriodEnd"/> is the end of the
+    /// subscription line item's service period, which is what StripeService reads. Stripe's own
+    /// <c>invoice.period_end</c> is not the new period and must not be used here.
+    /// </summary>
     public void QueueInvoicePaid(
         string stripeSubscriptionId,
         DateTime? currentPeriodEnd = null,

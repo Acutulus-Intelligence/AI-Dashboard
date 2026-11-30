@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Application.Common;
+using Application.Common.Data;
 using Application.DTos.Response;
 using Application.Interfaces;
 using Domain.Enums;
@@ -97,9 +98,8 @@ public class SubscriptionService : ISubscriptionService
         // Only a subscription whose paid period (plus the short renewal grace) has not ended
         // blocks a new checkout. A stale Active/Trial row must not lock the customer out.
         var hasActive = await _db.UserSubscriptions
-            .AnyAsync(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                 (s.EndDate == null || s.EndDate > cutoff)), ct);
+            .Where(s => s.UserId == userId)
+            .AnyAsync(SubscriptionQueries.IsActiveUser(cutoff), ct);
 
         if (hasActive)
             throw new InvalidOperationException("You already have an active subscription.");
@@ -149,9 +149,8 @@ public class SubscriptionService : ISubscriptionService
         var cutoff = now - SubscriptionTiming.RenewalGrace;
 
         var companyHasActive = await _db.CompanySubscriptions
-            .AnyAsync(s => s.CompanyId == companyId &&
-                ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                 (s.EndDate == null || s.EndDate > cutoff)), ct);
+            .Where(s => s.CompanyId == companyId)
+            .AnyAsync(SubscriptionQueries.IsActiveCompany(cutoff), ct);
 
         if (companyHasActive)
             throw new InvalidOperationException("This company already has an active subscription.");
@@ -213,9 +212,8 @@ public class SubscriptionService : ISubscriptionService
             var cutoff = DateTime.UtcNow - SubscriptionTiming.RenewalGrace;
 
             var companyHasActive = await _db.CompanySubscriptions
-                .AnyAsync(s => s.CompanyId == user.CompanyId &&
-                    ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                     (s.EndDate == null || s.EndDate > cutoff)), ct);
+                .Where(s => s.CompanyId == user.CompanyId)
+                .AnyAsync(SubscriptionQueries.IsActiveCompany(cutoff), ct);
 
             if (companyHasActive)
                 throw new InvalidOperationException("Your company already has an active subscription.");
@@ -238,9 +236,9 @@ public class SubscriptionService : ISubscriptionService
         // abandons the Stripe checkout.
         var existingSubscription = await _db.UserSubscriptions
             .AsNoTracking()
-            .FirstOrDefaultAsync(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                 (s.EndDate == null || s.EndDate > DateTime.UtcNow)), ct);
+            .Where(s => s.UserId == userId)
+            .Where(SubscriptionQueries.IsActiveUser(DateTime.UtcNow))
+            .FirstOrDefaultAsync(ct);
 
         var historicalSubscription = await _db.UserSubscriptions
             .AsNoTracking()
@@ -341,7 +339,19 @@ public class SubscriptionService : ISubscriptionService
                     Type = paymentEvent.Type,
                     ProcessedAt = DateTime.UtcNow
                 });
-                await _db.SaveChangesAsync(ct);
+
+                try
+                {
+                    await _db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+                {
+                    // Another delivery of the same event inserted the marker first. The handler
+                    // is idempotent, so acknowledging this delivery is safe.
+                    _logger.LogInformation(
+                        "Stripe event {EventId} ({Type}) was already recorded by a concurrent delivery.",
+                        paymentEvent.StripeEventId, paymentEvent.Type);
+                }
             }
         }
         catch (Exception ex)
@@ -358,9 +368,8 @@ public class SubscriptionService : ISubscriptionService
 
         var userSub = await _db.UserSubscriptions
             .AsNoTracking()
-            .Where(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Trial && (s.EndDate == null || s.EndDate > cutoff)) ||
-                 (s.Status == SubscriptionStatus.Active && (s.EndDate == null || s.EndDate > cutoff))))
+            .Where(s => s.UserId == userId)
+            .Where(SubscriptionQueries.IsActiveUser(cutoff))
             .Select(s => new { s.Plan.MaxDashboards })
             .FirstOrDefaultAsync(ct);
 
@@ -377,9 +386,8 @@ public class SubscriptionService : ISubscriptionService
 
         var companySub = await _db.CompanySubscriptions
             .AsNoTracking()
-            .Where(s => s.CompanyId == companyId.Value &&
-                ((s.Status == SubscriptionStatus.Trial && (s.EndDate == null || s.EndDate > cutoff)) ||
-                 (s.Status == SubscriptionStatus.Active && (s.EndDate == null || s.EndDate > cutoff))))
+            .Where(s => s.CompanyId == companyId.Value)
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
             .Select(s => new { s.Plan.MaxDashboards })
             .FirstOrDefaultAsync(ct);
 
@@ -395,9 +403,8 @@ public class SubscriptionService : ISubscriptionService
         // customer.subscription.deleted webhook was missed (cancel-at-period-end relies on it).
         // A short grace window keeps a late renewal webhook from locking the customer out.
         var userSubActive = await _db.UserSubscriptions
-            .AnyAsync(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Trial && (s.EndDate == null || s.EndDate > cutoff)) ||
-                 (s.Status == SubscriptionStatus.Active && (s.EndDate == null || s.EndDate > cutoff))), ct);
+            .Where(s => s.UserId == userId)
+            .AnyAsync(SubscriptionQueries.IsActiveUser(cutoff), ct);
 
         if (userSubActive)
             return true;
@@ -408,9 +415,8 @@ public class SubscriptionService : ISubscriptionService
             .FirstOrDefaultAsync(ct);
 
         return companyId.HasValue && await _db.CompanySubscriptions
-            .AnyAsync(s => s.CompanyId == companyId.Value &&
-                ((s.Status == SubscriptionStatus.Trial && (s.EndDate == null || s.EndDate > cutoff)) ||
-                 (s.Status == SubscriptionStatus.Active && (s.EndDate == null || s.EndDate > cutoff))), ct);
+            .Where(s => s.CompanyId == companyId.Value)
+            .AnyAsync(SubscriptionQueries.IsActiveCompany(cutoff), ct);
     }
 
     public async Task<bool> CompanyHasActiveSubscriptionAsync(Guid companyId, CancellationToken ct = default)
@@ -419,9 +425,8 @@ public class SubscriptionService : ISubscriptionService
         var cutoff = now - SubscriptionTiming.RenewalGrace;
 
         return await _db.CompanySubscriptions
-            .AnyAsync(s => s.CompanyId == companyId &&
-                ((s.Status == SubscriptionStatus.Trial && (s.EndDate == null || s.EndDate > cutoff)) ||
-                 (s.Status == SubscriptionStatus.Active && (s.EndDate == null || s.EndDate > cutoff))), ct);
+            .Where(s => s.CompanyId == companyId)
+            .AnyAsync(SubscriptionQueries.IsActiveCompany(cutoff), ct);
     }
 
     public async Task<int> ReconcileSubscriptionsAsync(CancellationToken ct = default)
@@ -506,20 +511,25 @@ public class SubscriptionService : ISubscriptionService
             if (snapshot.Status is "active" or "trialing")
             {
                 // Stripe says the subscription is live, so never revoke access because of a
-                // missed webhook. Repair the local date from Stripe (or a full local period when
-                // the payload carries no period end).
+                // missed webhook. Repair the local date from Stripe. When even Stripe has no
+                // future period end, use a short local window so the next sweep verifies again
+                // instead of granting a whole month or year blind.
+                var wasTrial = subscription.Status == SubscriptionStatus.Trial;
                 subscription.Status = snapshot.Status == "trialing"
                     ? SubscriptionStatus.Trial
                     : SubscriptionStatus.Active;
                 subscription.TrialEndDate = snapshot.TrialEnd;
                 subscription.CancelAtPeriodEnd = snapshot.CancelAtPeriodEnd;
 
-                var periodEnd = snapshot.CurrentPeriodEnd is not null && snapshot.CurrentPeriodEnd > now
-                    ? snapshot.CurrentPeriodEnd.Value
-                    : subscription.BillingPeriod == BillingPeriod.Monthly ? now.AddMonths(1) : now.AddYears(1);
+                var periodEnd = snapshot.CurrentPeriodEnd is { } currentEnd && currentEnd > now
+                    ? currentEnd
+                    : now + SubscriptionTiming.RenewalGrace;
 
                 if (subscription.EndDate is null || periodEnd > subscription.EndDate)
                     subscription.EndDate = periodEnd;
+
+                if (wasTrial && subscription.Status == SubscriptionStatus.Active)
+                    await MarkTrialFingerprintsConsumedForSubscriptionAsync(subscription, ct);
 
                 return true;
             }
@@ -571,20 +581,25 @@ public class SubscriptionService : ISubscriptionService
             if (snapshot.Status is "active" or "trialing")
             {
                 // Stripe says the subscription is live, so never revoke access because of a
-                // missed webhook. Repair the local date from Stripe (or a full local period when
-                // the payload carries no period end).
+                // missed webhook. Repair the local date from Stripe. When even Stripe has no
+                // future period end, use a short local window so the next sweep verifies again
+                // instead of granting a whole month or year blind.
+                var wasTrial = subscription.Status == SubscriptionStatus.Trial;
                 subscription.Status = snapshot.Status == "trialing"
                     ? SubscriptionStatus.Trial
                     : SubscriptionStatus.Active;
                 subscription.TrialEndDate = snapshot.TrialEnd;
                 subscription.CancelAtPeriodEnd = snapshot.CancelAtPeriodEnd;
 
-                var periodEnd = snapshot.CurrentPeriodEnd is not null && snapshot.CurrentPeriodEnd > now
-                    ? snapshot.CurrentPeriodEnd.Value
-                    : subscription.BillingPeriod == BillingPeriod.Monthly ? now.AddMonths(1) : now.AddYears(1);
+                var periodEnd = snapshot.CurrentPeriodEnd is { } currentEnd && currentEnd > now
+                    ? currentEnd
+                    : now + SubscriptionTiming.RenewalGrace;
 
                 if (subscription.EndDate is null || periodEnd > subscription.EndDate)
                     subscription.EndDate = periodEnd;
+
+                if (wasTrial && subscription.Status == SubscriptionStatus.Active)
+                    await MarkTrialFingerprintsConsumedForSubscriptionAsync(subscription, ct);
 
                 return true;
             }
@@ -617,9 +632,9 @@ public class SubscriptionService : ISubscriptionService
         var subscription = await _db.UserSubscriptions
             .AsNoTracking()
             .Include(s => s.Plan)
-            .FirstOrDefaultAsync(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                 (s.EndDate == null || s.EndDate > cutoff)), ct);
+            .Where(s => s.UserId == userId)
+            .Where(SubscriptionQueries.IsActiveUser(cutoff))
+            .FirstOrDefaultAsync(ct);
 
         if (subscription is null)
             return null;
@@ -648,9 +663,9 @@ public class SubscriptionService : ISubscriptionService
         var subscription = await _db.CompanySubscriptions
             .AsNoTracking()
             .Include(s => s.Plan)
-            .FirstOrDefaultAsync(s => s.CompanyId == companyId &&
-                ((s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                 (s.EndDate == null || s.EndDate > cutoff)), ct);
+            .Where(s => s.CompanyId == companyId)
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
+            .FirstOrDefaultAsync(ct);
 
         if (subscription is null)
             return null;
@@ -689,11 +704,28 @@ public class SubscriptionService : ISubscriptionService
     private async Task ApplyUserCancellationAsync(
         UserSubscription subscription, DateTime now, bool periodEnded, CancellationToken ct)
     {
-        if (subscription.StripeSubscriptionId is null || periodEnded)
+        if (subscription.StripeSubscriptionId is null)
         {
-            // Nothing to schedule when there is no Stripe subscription (legacy data) or the paid
-            // period is already over but Stripe kept billing because a webhook was missed.
-            if (subscription.StripeSubscriptionId is not null)
+            // Legacy row without a Stripe subscription: just end it locally.
+            subscription.Status = SubscriptionStatus.Canceled;
+            subscription.EndDate = now;
+            subscription.CancelAtPeriodEnd = false;
+            return;
+        }
+
+        if (periodEnded)
+        {
+            var (keepCurrentPeriod, repairedEndDate, cancelImmediately) =
+                await ResolveExpiredCancellationAsync(subscription.StripeSubscriptionId, now, ct);
+
+            if (keepCurrentPeriod)
+            {
+                subscription.EndDate = repairedEndDate;
+                subscription.CancelAtPeriodEnd = true;
+                return;
+            }
+
+            if (cancelImmediately)
                 await _paymentService.CancelSubscriptionImmediatelyAsync(subscription.StripeSubscriptionId, ct);
 
             subscription.Status = SubscriptionStatus.Canceled;
@@ -718,6 +750,37 @@ public class SubscriptionService : ISubscriptionService
         subscription.CancelAtPeriodEnd = false;
     }
 
+    /// <summary>
+    /// The local period has ended, but Stripe may have renewed while the webhook was missed.
+    /// Verify before cancelling so a paying customer never loses the period just paid for.
+    /// </summary>
+    private async Task<(bool KeepCurrentPeriod, DateTime? RepairedEndDate, bool CancelImmediately)>
+        ResolveExpiredCancellationAsync(string stripeSubscriptionId, DateTime now, CancellationToken ct)
+    {
+        var snapshot = await _paymentService.GetSubscriptionSnapshotAsync(stripeSubscriptionId, ct);
+
+        if (snapshot is not null && snapshot.Status is "active" or "trialing")
+        {
+            var scheduled = await _paymentService.CancelSubscriptionAtPeriodEndAsync(stripeSubscriptionId, ct);
+            if (!scheduled)
+                return (false, null, false);
+
+            var periodEnd = snapshot.CurrentPeriodEnd is { } currentEnd && currentEnd > now
+                ? currentEnd
+                : snapshot.TrialEnd is { } trialEnd && trialEnd > now
+                    ? trialEnd
+                    : now + SubscriptionTiming.RenewalGrace;
+
+            return (true, periodEnd, false);
+        }
+
+        // Stripe is not live. Stop any remaining billing unless it already ended the
+        // subscription itself.
+        var cancelImmediately = snapshot is not null &&
+            snapshot.Status is not ("canceled" or "incomplete_expired");
+        return (false, null, cancelImmediately);
+    }
+
     public async Task CancelCompanySubscriptionAsync(Guid companyId, Guid actorId, CancellationToken ct = default)
     {
         var company = await _db.Companies
@@ -736,16 +799,36 @@ public class SubscriptionService : ISubscriptionService
 
         var periodEnded = subscription.EndDate is not null && subscription.EndDate <= now;
 
-        if (subscription.StripeSubscriptionId is null || periodEnded)
+        if (subscription.StripeSubscriptionId is null)
         {
-            // Nothing to schedule when there is no Stripe subscription (legacy data) or the paid
-            // period is already over but Stripe kept billing because a webhook was missed.
-            if (subscription.StripeSubscriptionId is not null)
-                await _paymentService.CancelSubscriptionImmediatelyAsync(subscription.StripeSubscriptionId, ct);
-
+            // Legacy row without a Stripe subscription: just end it locally.
             subscription.Status = SubscriptionStatus.Canceled;
             subscription.EndDate = now;
             subscription.CancelAtPeriodEnd = false;
+            await _db.SaveChangesAsync(ct);
+            return;
+        }
+
+        if (periodEnded)
+        {
+            var (keepCurrentPeriod, repairedEndDate, cancelImmediately) =
+                await ResolveExpiredCancellationAsync(subscription.StripeSubscriptionId, now, ct);
+
+            if (keepCurrentPeriod)
+            {
+                subscription.EndDate = repairedEndDate;
+                subscription.CancelAtPeriodEnd = true;
+            }
+            else
+            {
+                if (cancelImmediately)
+                    await _paymentService.CancelSubscriptionImmediatelyAsync(subscription.StripeSubscriptionId, ct);
+
+                subscription.Status = SubscriptionStatus.Canceled;
+                subscription.EndDate = now;
+                subscription.CancelAtPeriodEnd = false;
+            }
+
             await _db.SaveChangesAsync(ct);
             return;
         }
@@ -775,9 +858,9 @@ public class SubscriptionService : ISubscriptionService
         var cutoff = now - SubscriptionTiming.RenewalGrace;
 
         var subscription = await _db.UserSubscriptions
-            .FirstOrDefaultAsync(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                 (s.EndDate == null || s.EndDate > cutoff)), ct)
+            .Where(s => s.UserId == userId)
+            .Where(SubscriptionQueries.IsActiveUser(cutoff))
+            .FirstOrDefaultAsync(ct)
             ?? throw new InvalidOperationException("No active subscription found.");
 
         if (!subscription.CancelAtPeriodEnd)
@@ -819,9 +902,9 @@ public class SubscriptionService : ISubscriptionService
         var cutoff = now - SubscriptionTiming.RenewalGrace;
 
         var subscription = await _db.CompanySubscriptions
-            .FirstOrDefaultAsync(s => s.CompanyId == companyId &&
-                ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                 (s.EndDate == null || s.EndDate > cutoff)), ct)
+            .Where(s => s.CompanyId == companyId)
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
+            .FirstOrDefaultAsync(ct)
             ?? throw new InvalidOperationException("No active subscription found.");
 
         if (!subscription.CancelAtPeriodEnd)
@@ -938,6 +1021,36 @@ public class SubscriptionService : ISubscriptionService
 
         foreach (var record in records)
             record.TrialEndDate = null;
+    }
+
+    private Task MarkTrialFingerprintsConsumedForSubscriptionAsync(
+        UserSubscription subscription, CancellationToken ct)
+        => MarkTrialFingerprintsConsumedForUserAsync(subscription.UserId, ct);
+
+    private Task MarkTrialFingerprintsConsumedForSubscriptionAsync(
+        CompanySubscription subscription, CancellationToken ct)
+        => MarkTrialFingerprintsConsumedForCompanyOwnerAsync(subscription.CompanyId, ct);
+
+    private async Task MarkTrialFingerprintsConsumedForUserAsync(Guid userId, CancellationToken ct)
+    {
+        var email = await _db.Users.AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.Email)
+            .FirstOrDefaultAsync(ct);
+
+        await MarkTrialFingerprintsConsumedAsync(userId, email, ct);
+    }
+
+    private async Task MarkTrialFingerprintsConsumedForCompanyOwnerAsync(
+        Guid companyId, CancellationToken ct)
+    {
+        var ownerId = await _db.Companies.AsNoTracking()
+            .Where(c => c.Id == companyId)
+            .Select(c => (Guid?)c.OwnerId)
+            .FirstOrDefaultAsync(ct);
+
+        if (ownerId is not null)
+            await MarkTrialFingerprintsConsumedForUserAsync(ownerId.Value, ct);
     }
 
     private async Task HandleCheckoutCompletedAsync(PaymentWebhookEvent evt, CancellationToken ct)
@@ -1147,9 +1260,9 @@ public class SubscriptionService : ISubscriptionService
     private async Task CancelIndividualSubscriptionForCompanyUpgradeAsync(Guid userId, DateTime now, CancellationToken ct)
     {
         var individual = await _db.UserSubscriptions
-            .FirstOrDefaultAsync(s => s.UserId == userId &&
-                ((s.Status == SubscriptionStatus.Active || s.Status == SubscriptionStatus.Trial) &&
-                 (s.EndDate == null || s.EndDate > now)), ct);
+            .Where(s => s.UserId == userId)
+            .Where(SubscriptionQueries.IsActiveUser(now))
+            .FirstOrDefaultAsync(ct);
 
         if (individual is null)
             return;
@@ -1334,13 +1447,7 @@ public class SubscriptionService : ISubscriptionService
             ApplyPendingPriceChange(userSub);
 
             if (wasTrial)
-            {
-                var email = await _db.Users.AsNoTracking()
-                    .Where(u => u.Id == userSub.UserId)
-                    .Select(u => u.Email)
-                    .FirstOrDefaultAsync(ct);
-                await MarkTrialFingerprintsConsumedAsync(userSub.UserId, email, ct);
-            }
+                await MarkTrialFingerprintsConsumedForSubscriptionAsync(userSub, ct);
 
             userSub.LastStripeEventAt = evt.EventCreatedAt ?? userSub.LastStripeEventAt;
             await _db.SaveChangesAsync(ct);
@@ -1378,21 +1485,7 @@ public class SubscriptionService : ISubscriptionService
             ApplyPendingPriceChange(companySub);
 
             if (wasTrial)
-            {
-                var owner = await _db.Companies.AsNoTracking()
-                    .Where(c => c.Id == companySub.CompanyId)
-                    .Select(c => new { c.OwnerId })
-                    .FirstOrDefaultAsync(ct);
-
-                if (owner is not null)
-                {
-                    var email = await _db.Users.AsNoTracking()
-                        .Where(u => u.Id == owner.OwnerId)
-                        .Select(u => u.Email)
-                        .FirstOrDefaultAsync(ct);
-                    await MarkTrialFingerprintsConsumedAsync(owner.OwnerId, email, ct);
-                }
-            }
+                await MarkTrialFingerprintsConsumedForSubscriptionAsync(companySub, ct);
 
             companySub.LastStripeEventAt = evt.EventCreatedAt ?? companySub.LastStripeEventAt;
             await _db.SaveChangesAsync(ct);
@@ -1534,11 +1627,7 @@ public class SubscriptionService : ISubscriptionService
                 ? evt.CurrentPeriodEnd.Value
                 : sub.BillingPeriod == BillingPeriod.Monthly ? now.AddMonths(1) : now.AddYears(1);
 
-            var email = await _db.Users.AsNoTracking()
-                .Where(u => u.Id == sub.UserId)
-                .Select(u => u.Email)
-                .FirstOrDefaultAsync(ct);
-            await MarkTrialFingerprintsConsumedAsync(sub.UserId, email, ct);
+            await MarkTrialFingerprintsConsumedForSubscriptionAsync(sub, ct);
         }
         else if (evt.CurrentPeriodEnd is not null && (sub.EndDate is null || evt.CurrentPeriodEnd > sub.EndDate))
         {
@@ -1596,19 +1685,7 @@ public class SubscriptionService : ISubscriptionService
                 ? evt.CurrentPeriodEnd.Value
                 : sub.BillingPeriod == BillingPeriod.Monthly ? now.AddMonths(1) : now.AddYears(1);
 
-            var owner = await _db.Companies.AsNoTracking()
-                .Where(c => c.Id == sub.CompanyId)
-                .Select(c => new { c.OwnerId })
-                .FirstOrDefaultAsync(ct);
-
-            if (owner is not null)
-            {
-                var email = await _db.Users.AsNoTracking()
-                    .Where(u => u.Id == owner.OwnerId)
-                    .Select(u => u.Email)
-                    .FirstOrDefaultAsync(ct);
-                await MarkTrialFingerprintsConsumedAsync(owner.OwnerId, email, ct);
-            }
+            await MarkTrialFingerprintsConsumedForSubscriptionAsync(sub, ct);
         }
         else if (evt.CurrentPeriodEnd is not null && (sub.EndDate is null || evt.CurrentPeriodEnd > sub.EndDate))
         {
