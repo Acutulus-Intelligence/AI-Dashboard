@@ -1,9 +1,11 @@
 name: Docker Build
 
 on:
-  pull-request:
-    branches: [main]
-    paths: ["Backend/**"]
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "Backend/**"
+      - ".github/workflows/docker-build.yml"
 
 jobs:
   build:
