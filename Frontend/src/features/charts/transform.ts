@@ -32,6 +32,15 @@ export function transformResult(res: ChartConfigResponse): ChartData {
     values: res.queryResult.map((row) => toChartValue(row[axis])),
   }));
 
+  const topN = res.styleConfig?.params?.topN;
+  const serverShapedOther =
+    ['bar', 'pie', 'radial', 'treemap'].includes(res.chartType) &&
+    typeof topN === 'number' &&
+    Number.isFinite(topN) &&
+    Math.trunc(topN) > 0 &&
+    labels.length > Math.trunc(topN) &&
+    labels.some((label) => label.trim().toLowerCase() === 'other');
+
   return {
     labels,
     datasets,
@@ -40,12 +49,14 @@ export function transformResult(res: ChartConfigResponse): ChartData {
     groupBy: res.groupBy,
     aggregation: res.aggregation,
     xTime: detectTimeAxis(res.queryResult, res.xAxis),
+    syntheticOther: serverShapedOther,
   };
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/;
+const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-function toTimestamp(value: unknown): number | null {
+export function toTimestamp(value: unknown): number | null {
   if (value instanceof Date) {
     const time = value.getTime();
     return Number.isFinite(time) ? time : null;
@@ -54,6 +65,15 @@ function toTimestamp(value: unknown): number | null {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!ISO_DATE.test(trimmed)) return null;
+
+    // A date-only database value is a calendar day, not midnight UTC. Parsing
+    // it as local midnight keeps the same day visible in negative UTC offsets.
+    // Timestamps with an explicit offset still use Date.parse's instant rules.
+    if (CALENDAR_DATE.test(trimmed)) {
+      const time = Date.parse(`${trimmed}T00:00:00`);
+      return Number.isFinite(time) ? time : null;
+    }
+
     // Some drivers serialize with a space separator; make it ISO before parsing.
     const normalized = trimmed.includes(' ') ? trimmed.replace(' ', 'T') : trimmed;
     const time = Date.parse(normalized);

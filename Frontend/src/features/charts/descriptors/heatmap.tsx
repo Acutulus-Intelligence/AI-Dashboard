@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { LayoutGrid } from 'lucide-react';
 import { formatStyledValue } from '../format';
+import { heatmapLegendDomain } from '../heatmap';
 import { buildMatrix, cellKey } from '../matrix';
 import {
   param,
@@ -45,6 +46,7 @@ export const heatmapChart: ChartDescriptor = {
     if (!matrix) return <ChartPlaceholder icon={LayoutGrid} label="Heatmap" />;
 
     const { xKey, yKey, columns, rows, cells, maxAbs } = matrix;
+    const legendDomain = heatmapLegendDomain(matrix);
     const labels = param(style, 'showLabels', false);
     const tooltips = param(style, 'showTooltip', true);
     const compact = layout?.compact ?? false;
@@ -122,8 +124,8 @@ export const heatmapChart: ChartDescriptor = {
           <HeatmapLegend
             label={`${yKey} × ${xKey}`}
             color={style.colors[0]}
-            min={matrix.min}
-            max={maxAbs}
+            min={legendDomain.min}
+            max={legendDomain.max}
             style={style}
           />
         )}

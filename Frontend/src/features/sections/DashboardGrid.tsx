@@ -39,6 +39,7 @@ import {
 } from '../charts/exportChartData';
 import type { ChartData, ChartStyleConfig } from '../charts/types';
 import { ROUTES, graphEditPath } from '../routes';
+import { updateMatchingChartStyle } from './dashboardWidgetStyle';
 
 export interface DashboardGridHandle {
   addWidget: (savedChartId: string) => void;
@@ -548,6 +549,11 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   const [widgets, setWidgets] = useState<Widget[]>([]);
   const [layout, setLayout] = useState<LayoutItem[]>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [previousEditMode, setPreviousEditMode] = useState(editMode);
+  if (previousEditMode !== editMode) {
+    setPreviousEditMode(editMode);
+    if (!editMode) setEditingTextId(null);
+  }
   const [crossFilter, setCrossFilter] = useState<{ column: string; value: string } | null>(null);
   const isTextEditing = (id: string) => editMode && editingTextId === id;
   const [loadState, setLoadState] = useState<DashboardLoadState>('loading');
@@ -1016,29 +1022,34 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   }, []);
 
   const applyPaletteToAll = useCallback(
-    async (palette: string) => {
-      const charts = widgets.filter(
-        (widget): widget is ChartWidget =>
-          widget.kind === 'chart' && Boolean(widget.savedChartId),
-      );
-      if (!charts.length) return;
+    async (palette: string, sourceChartId: string, sourceStyle: ChartStyleConfig) => {
+      const chartsById = new Map<string, ChartWidget>();
+      for (const widget of widgets) {
+        if (widget.kind === 'chart' && widget.savedChartId && !chartsById.has(widget.savedChartId)) {
+          chartsById.set(widget.savedChartId, widget);
+        }
+      }
+      if (!chartsById.size) return undefined;
       if (
         !window.confirm(
           'Apply this palette to all charts? Per-chart colour overrides will be cleared.',
         )
       ) {
-        return;
+        return undefined;
       }
 
       const results = await Promise.allSettled(
-        charts.map((widget) =>
-          updateChartStyle(widget.savedChartId, {
-            ...widget.styleConfig,
+        [...chartsById.values()].map((widget) => {
+          const baseStyle = widget.savedChartId === sourceChartId
+            ? sourceStyle
+            : widget.styleConfig;
+          return updateChartStyle(widget.savedChartId, {
+            ...baseStyle,
             palette,
             colors: undefined,
             colorsByKey: undefined,
-          }).then((detail) => ({ id: widget.savedChartId, style: detail.styleConfig ?? null })),
-        ),
+          }).then((detail) => ({ id: widget.savedChartId, style: detail.styleConfig ?? null }));
+        }),
       );
 
       const updated = new Map<string, ChartStyleConfig | null>();
@@ -1063,6 +1074,9 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
       } else {
         toast.success(`Palette applied to all ${updated.size} charts.`);
       }
+
+      // Undefined tells the source popover that its chart was not updated.
+      return updated.get(sourceChartId);
     },
     [widgets],
   );
@@ -1598,11 +1612,7 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                         styleConfig={widget.styleConfig}
                         onSaved={(style) =>
                           setWidgets((prev) =>
-                            prev.map((item) =>
-                              item.id === widget.id && item.kind === 'chart'
-                                ? { ...item, styleConfig: style ?? undefined }
-                                : item,
-                            ),
+                            updateMatchingChartStyle(prev, widget.savedChartId, style),
                           )
                         }
                         onApplyPalette={applyPaletteToAll}

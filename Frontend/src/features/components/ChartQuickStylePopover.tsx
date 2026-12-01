@@ -19,8 +19,12 @@ interface ChartQuickStylePopoverProps {
   data?: ChartData;
   styleConfig?: ChartStyleConfig;
   onSaved: (style: ChartStyleConfig | null) => void;
-  /** Apply the active palette to every chart on the dashboard. */
-  onApplyPalette?: (palette: string) => Promise<void> | void;
+  /** Apply the active palette and return the source chart's persisted style. */
+  onApplyPalette?: (
+    palette: string,
+    chartId: string,
+    sourceStyle: ChartStyleConfig,
+  ) => Promise<ChartStyleConfig | null | undefined>;
 }
 
 const EMPTY_DATA: ChartData = { labels: [], datasets: [] };
@@ -49,6 +53,10 @@ export default function ChartQuickStylePopover({
   const lastSavedRef = useRef(serializeStyle(styleConfig));
   const savedCallbackRef = useRef(onSaved);
   savedCallbackRef.current = onSaved;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const openRef = useRef(open);
+  openRef.current = open;
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestSaveRef = useRef(0);
 
@@ -69,7 +77,7 @@ export default function ChartQuickStylePopover({
   }, [data, descriptor, draft]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || applying) return;
     const serialized = serializeStyle(draft);
     if (serialized === lastSavedRef.current) return;
 
@@ -79,7 +87,7 @@ export default function ChartQuickStylePopover({
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, open]);
+  }, [draft, open, applying]);
 
   function save(next: ChartStyleConfig): Promise<void> {
     const requestId = ++latestSaveRef.current;
@@ -111,20 +119,57 @@ export default function ChartQuickStylePopover({
 
   async function applyPaletteToAll() {
     if (!onApplyPalette || applying) return;
-    const palette = getPalette(draft.palette).id;
+    const sourceDraft = draftRef.current;
+    const sourceSerialized = serializeStyle(sourceDraft);
+    const palette = getPalette(sourceDraft.palette).id;
+    const next: ChartStyleConfig = {
+      ...sourceDraft,
+      palette,
+      colors: undefined,
+      colorsByKey: undefined,
+    };
+
     setApplying(true);
+    // Invalidate saves that have not started and pause the autosave timer. Any
+    // request already in flight finishes before the palette write in this chain.
+    latestSaveRef.current += 1;
+
+    const run = async () => {
+      const savedStyle = await onApplyPalette(palette, chartId, next);
+      if (savedStyle === undefined) return; // Cancelled, or the source save failed.
+
+      const synchronized = savedStyle ?? next;
+      lastSavedRef.current = serializeStyle(synchronized);
+      // Do not overwrite colours the user edited while the bulk write ran.
+      if (serializeStyle(draftRef.current) === sourceSerialized) {
+        draftRef.current = synchronized;
+        setDraft(synchronized);
+      }
+      savedCallbackRef.current(synchronized);
+    };
+
+    const chained = saveChainRef.current.then(run, run);
+    saveChainRef.current = chained;
     try {
-      await onApplyPalette(palette);
+      await chained;
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : 'Could not apply the palette.');
     } finally {
       setApplying(false);
+      // Closing during a bulk apply must not queue the pre-palette draft. Save
+      // only a newer edit; an unchanged synchronized draft compares clean.
+      if (!openRef.current) void save(draftRef.current);
     }
   }
 
   function handleOpenChange(next: boolean) {
+    openRef.current = next;
     if (next) {
-      setDraft(styleConfig ?? {});
+      const nextDraft = styleConfig ?? {};
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
       lastSavedRef.current = serializeStyle(styleConfig);
-    } else {
+    } else if (!applying) {
       void save(draft);
     }
     setOpen(next);
@@ -216,7 +261,13 @@ export default function ChartQuickStylePopover({
           </Button>
         )}
 
-        <Button type="button" variant="outline" className="w-full" onClick={() => void save(draft)}>
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full"
+          disabled={applying}
+          onClick={() => void save(draft)}
+        >
           Save colours
         </Button>
       </PopoverContent>

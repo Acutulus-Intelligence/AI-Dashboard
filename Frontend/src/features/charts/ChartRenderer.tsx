@@ -3,7 +3,7 @@ import { CircleAlert } from 'lucide-react';
 import { resolveColorAxis } from './colorAxis';
 import { resolveStyle } from './palette';
 import { get } from './registry';
-import { shapeForDisplay } from './shape';
+import { isSyntheticOtherCategory, shapeForDisplay } from './shape';
 import type { ChartData, ChartLayout, ChartStyleConfig } from './types';
 
 interface ChartRendererProps {
@@ -85,7 +85,11 @@ export default function ChartRenderer({ chartId, data, styleConfig, onCategoryCl
         style: chart.style,
         layout,
         colorSlots: chart.axis.slots,
-        onCategoryClick,
+        onCategoryClick: onCategoryClick
+          ? (category) => {
+              if (!isSyntheticOtherCategory(chart.data, category)) onCategoryClick(category);
+            }
+          : undefined,
       })}
     </div>
   );

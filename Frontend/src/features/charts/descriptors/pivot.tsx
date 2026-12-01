@@ -1,6 +1,7 @@
 import { Table2 } from 'lucide-react';
 import { formatStyledValue } from '../format';
 import { buildMatrix, cellKey } from '../matrix';
+import { orderPivotRows, pivotTotal } from '../pivot';
 import { param, type ChartDescriptor, type ParamSpec, type ResolvedStyle } from '../types';
 import ChartPlaceholder from './ChartPlaceholder';
 
@@ -42,17 +43,6 @@ const sortRows: ParamSpec = {
   default: false,
 };
 
-function sum(values: (number | null)[]): number | null {
-  let total = 0;
-  let seen = false;
-  for (const value of values) {
-    if (value == null) continue;
-    total += value;
-    seen = true;
-  }
-  return seen ? total : null;
-}
-
 function formatCell(value: number | null, style: ResolvedStyle): string {
   return value == null ? '–' : formatStyledValue(value, style);
 }
@@ -77,13 +67,16 @@ export const pivotChart: ChartDescriptor = {
     const { columns, rows, cells, xKey, yKey } = matrix;
     const limit = param(style, 'maxRows', 100);
     const rowTotal = (row: string) =>
-      columns.reduce((sum, column) => {
-        const value = cells.get(cellKey(row, column));
-        return sum + (typeof value === 'number' ? value : 0);
-      }, 0);
-    const orderedRows = param(style, 'sortRows', false)
-      ? [...rows].sort((a, b) => rowTotal(b) - rowTotal(a))
-      : rows;
+      pivotTotal(
+        columns.map((column) => cells.get(cellKey(row, column)) ?? null),
+        data.aggregation,
+      );
+    const orderedRows = orderPivotRows(
+      rows,
+      data.aggregation,
+      param(style, 'sortRows', false),
+      rowTotal,
+    );
     const visibleRows = orderedRows.slice(0, limit);
     const showTotalsRow = param(style, 'showTotals', true);
     const totalsLabel = rows.length > visibleRows.length ? 'Total (shown)' : 'Total';
@@ -91,13 +84,14 @@ export const pivotChart: ChartDescriptor = {
     const sticky = param(style, 'stickyHeader', true);
     const padding = dense ? 'px-1 py-0.5' : 'px-2 py-1';
 
-    const rowTotals = visibleRows.map((row) =>
-      sum(columns.map((column) => cells.get(cellKey(row, column)) ?? null)),
-    );
+    const rowTotals = visibleRows.map(rowTotal);
     const columnTotals = columns.map((column) =>
-      sum(visibleRows.map((row) => cells.get(cellKey(row, column)) ?? null)),
+      pivotTotal(
+        visibleRows.map((row) => cells.get(cellKey(row, column)) ?? null),
+        data.aggregation,
+      ),
     );
-    const grandTotal = sum(rowTotals);
+    const grandTotal = pivotTotal(rowTotals, data.aggregation);
 
     return (
       <div className="flex h-full min-h-0 flex-col gap-1 overflow-hidden">

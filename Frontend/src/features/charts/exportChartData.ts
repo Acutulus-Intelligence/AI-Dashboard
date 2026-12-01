@@ -17,6 +17,14 @@ export interface ExportTable {
 /** Excel rejects cells longer than 32,767 characters. */
 const MAX_CELL_CHARS = 32_767;
 const MAX_COLUMN_WIDTH = 40;
+const SINGLE_SERIES_EXPORT_CHARTS = new Set([
+  'pie',
+  'radial',
+  'kpi',
+  'gauge',
+  'funnel',
+  'treemap',
+]);
 
 /** Leading characters spreadsheets treat as the start of a formula. */
 const FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];
@@ -158,8 +166,7 @@ export function buildExportTable(
     };
   }
 
-  const includeAllDatasets = chartId !== 'pie' && chartId !== 'radial';
-  return buildSeriesData(shapedData, includeAllDatasets);
+  return buildSeriesData(shapedData, !SINGLE_SERIES_EXPORT_CHARTS.has(chartId));
 }
 
 /** Cheap check for whether an export would produce rows, without building them. */

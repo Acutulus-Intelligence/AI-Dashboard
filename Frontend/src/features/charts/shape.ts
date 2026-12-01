@@ -59,6 +59,10 @@ export function shapeForTopN(
   const limit = typeof topN === 'number' && Number.isFinite(topN) ? Math.trunc(topN) : 0;
   if (limit <= 0 || data.labels.length <= limit) return data;
 
+  // Saved and generated responses may already be shaped by the backend. Applying
+  // row-oriented client shaping again would discard grouped series and totals.
+  if (data.syntheticOther) return data;
+
   // A time axis is ordered by timestamp; grouping categories into "Other" would
   // break the scale, so presentation top-N never applies to time-series charts.
   if (data.xTime) return data;
@@ -94,7 +98,12 @@ export function shapeForTopN(
     });
   }
 
-  return { ...data, labels, datasets };
+  return { ...data, labels, datasets, syntheticOther: true };
+}
+
+/** Synthetic "Other" has no single server-side category value to cross-filter. */
+export function isSyntheticOtherCategory(data: ChartData, category: string): boolean {
+  return data.syntheticOther === true && isOther(category);
 }
 
 /**

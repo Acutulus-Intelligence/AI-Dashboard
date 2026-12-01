@@ -28,6 +28,24 @@ const showTooltip: ParamSpec = {
   default: true,
 };
 
+/**
+ * Recharts centres the funnel inside the plot area, so an asymmetric right
+ * label margin shifts it left. Reserve the same space on both sides (as the
+ * pie chart does) so right-side stage labels still fit.
+ */
+export function funnelMargins(labels: boolean, longestLabelChars: number) {
+  const horizontal = labels
+    ? Math.min(
+        140,
+        Math.max(
+          24,
+          Math.ceil(estimateTextWidth('x'.repeat(Math.max(0, longestLabelChars)), 11)) + 16,
+        ),
+      )
+    : 8;
+  return { top: 8, right: horizontal, bottom: 8, left: horizontal };
+}
+
 export const funnelChart: ChartDescriptor = {
   id: 'funnel',
   label: 'Funnel',
@@ -87,16 +105,14 @@ export const funnelChart: ChartDescriptor = {
             : '',
     }));
     const longest = rows.reduce((max, row) => Math.max(max, row.display.length), 0);
-    const rightMargin = labels
-      ? Math.min(140, Math.max(24, estimateTextWidth('x'.repeat(longest), 11) + 16))
-      : 12;
+    const margin = funnelMargins(labels, longest);
 
     return (
       <ChartContainer
         config={{ value: { label: series.label, color: style.colors[0] } }}
         className="h-full w-full aspect-auto"
       >
-        <FunnelChart margin={{ top: 8, right: rightMargin, left: 8, bottom: 8 }}>
+        <FunnelChart margin={margin}>
           {param(style, 'showTooltip', true) && (
             <ChartHoverTooltip content={<StyledChartTooltip style={style} />} />
           )}

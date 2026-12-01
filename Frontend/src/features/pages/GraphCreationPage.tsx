@@ -99,6 +99,12 @@ import AppShell from '../layouts/AppShell';
 import type { Crumb } from '../layouts/AppHeader';
 import { ROUTES, graphEditPath } from '../routes';
 import { useAuth } from '../store/useAuth';
+import {
+  buildSaveChartRequest,
+  configEqual,
+  histogramSwitchBlocked,
+  topNChangedSinceSave,
+} from './graphCreationUtils';
 
 interface PreviewColumn {
   columnName: string;
@@ -123,12 +129,6 @@ function stylesEqual(a: ChartStyleConfig, b: ChartStyleConfig): boolean {
 
 function cloneResult(result: ChartConfigResponse): ChartConfigResponse {
   return structuredClone(result);
-}
-
-/** Top-N that affects how many result rows the server returns. */
-function topNOf(style?: ChartStyleConfig | null): number {
-  const value = style?.params?.topN;
-  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0;
 }
 
 /** Theme palette XOR positional colours — keyed overrides may use the palette as fallback. */
@@ -159,17 +159,6 @@ function toBaseline(
     styleConfig: cloneStyle(style),
     dataModel: result.dataModel ?? null,
   };
-}
-
-function configEqual(a: ChartConfigResponse, b: ChartConfigResponse): boolean {
-  return (
-    a.chartType === b.chartType &&
-    a.xAxis === b.xAxis &&
-    JSON.stringify(a.yAxis) === JSON.stringify(b.yAxis) &&
-    a.aggregation === b.aggregation &&
-    a.groupBy === b.groupBy &&
-    a.sqlQuery === b.sqlQuery
-  );
 }
 
 function uniqueCopyTitle(title: string): string {
@@ -798,6 +787,11 @@ export default function GraphCreationPage() {
     const descriptor = get(nextType);
     if (!descriptor) return;
 
+    if (nextType === 'histogram' && histogramSwitchBlocked(result, styleConfig)) {
+      toast.error('Generate a histogram from raw data instead; this result is aggregated, grouped, or Top-N shaped.');
+      return;
+    }
+
     if ((nextType === 'heatmap' || nextType === 'pivot') && !result.groupBy) {
       toast.error('This chart type needs a second dimension in the result.');
       return;
@@ -861,7 +855,12 @@ export default function GraphCreationPage() {
     setSaving(true);
     setError('');
     try {
-      const topNChanged = topNOf(styleConfig) !== topNOf(result.styleConfig);
+      const topNChanged = topNChangedSinceSave(
+        styleConfig,
+        savedStyleSnapshot,
+        savedResultSnapshot,
+        result,
+      );
       if (savedChartId) {
         const updated = await updateChart(savedChartId, {
           title,
@@ -917,21 +916,16 @@ export default function GraphCreationPage() {
         applySavedSnapshots(savedChartId, updated.title, nextResult.styleConfig ?? savedStyle, nextResult, folderId);
         toast.success('Chart saved.');
       } else {
-        const res = await saveChart({
+        const res = await saveChart(buildSaveChartRequest({
           title,
-          chartType: result.chartType,
-          xAxis: result.xAxis,
-          yAxis: result.yAxis,
-          aggregation: result.aggregation,
-          groupBy: result.groupBy,
-          sqlQuery: result.sqlQuery,
-          connectionId: sourceType === 'connection' ? connectionId : null,
-          tableName: sourceType === 'connection' ? tableName : null,
-          datasetId: sourceType === 'collection' ? fileId : (result.dataModel ? undefined : null),
-          dataModel: result.dataModel ?? null,
+          result,
           styleConfig,
+          sourceType,
+          connectionId,
+          tableName,
+          fileId,
           folderId,
-        });
+        }));
         const detail = await getChart(res.id);
         const savedStyle = detail.styleConfig ?? styleConfig;
         let nextResult: ChartConfigResponse = {
@@ -986,22 +980,24 @@ export default function GraphCreationPage() {
     setSaving(true);
     setError('');
     try {
-      const res = await saveChart({
+      const res = await saveChart(buildSaveChartRequest({
         title,
-        chartType: result.chartType,
-        xAxis: result.xAxis,
-        yAxis: result.yAxis,
-        aggregation: result.aggregation,
-        groupBy: result.groupBy,
-        sqlQuery: result.sqlQuery,
-        connectionId: connectionId || null,
-        tableName: tableName || null,
+        result,
         styleConfig,
+        sourceType,
+        connectionId,
+        tableName,
+        fileId,
         folderId,
-      });
+      }));
       const detail = await getChart(res.id);
       const savedStyle = detail.styleConfig ?? styleConfig;
-      const topNChanged = topNOf(styleConfig) !== topNOf(result.styleConfig);
+      const topNChanged = topNChangedSinceSave(
+        styleConfig,
+        savedStyleSnapshot,
+        savedResultSnapshot,
+        result,
+      );
       let nextResult: ChartConfigResponse = {
         ...result,
         title: detail.title,

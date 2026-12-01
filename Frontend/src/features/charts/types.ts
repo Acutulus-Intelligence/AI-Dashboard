@@ -21,6 +21,8 @@ export interface ChartData {
    * Renderers use this for a real time scale instead of evenly spaced categories.
    */
   xTime?: number[];
+  /** True when client- or server-side Top-N shaping created the "Other" category. */
+  syntheticOther?: boolean;
 }
 
 /**
