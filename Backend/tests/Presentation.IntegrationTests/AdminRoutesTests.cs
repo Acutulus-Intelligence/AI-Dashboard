@@ -479,6 +479,44 @@ public sealed class AdminRoutesTests
     }
 
     [Fact]
+    public async Task Admin_plan_price_change_includes_subscription_waiting_for_renewal_webhook()
+    {
+        var client = CreateClient();
+        var email = $"admin_{Guid.NewGuid():N}@example.com";
+        await client.RegisterAndLoginAsync(email);
+        await _factory.EnsureSoleAdminRoleAsync(email);
+        await client.LoginAsync(email);
+
+        var create = await client.PostAsJsonAsync("/api/admin/subscription-plans",
+            new CreateSubscriptionPlanRequest(
+                $"Plan-{Guid.NewGuid():N}", "Test plan", UserType.Individual, 9.99m, 99.99m, null, null, null, null));
+        create.StatusCode.Should().Be(HttpStatusCode.OK);
+        var plan = await create.ReadJsonAsync<AdminSubscriptionPlanResponse>();
+
+        var userEmail = $"user_{Guid.NewGuid():N}@example.com";
+        await client.RegisterAsync(userEmail);
+        await client.LoginAsync(email);
+        var userId = await _factory.GetUserIdAsync(userEmail);
+        await _factory.SeedSubscriptionForPlanAsync(userId, plan.Id);
+
+        // Local period just ended, but still inside the renewal grace: the row may be waiting
+        // for a late invoice webhook and must not be dropped from the price change.
+        await _factory.SetUserSubscriptionEndDateAsync(userId, DateTime.UtcNow.AddMinutes(-5));
+
+        var stripeSubId = await _factory.GetSubscriptionStripeIdAsync(userId);
+        stripeSubId.Should().NotBeNullOrEmpty();
+
+        var update = await client.PutAsJsonAsync($"/api/admin/subscription-plans/{plan.Id}",
+            new UpdateSubscriptionPlanRequest(
+                plan.Name, plan.Description, UserType.Individual, 29.99m, 199.99m, null, null, null, true, null));
+        update.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        _factory.FakePayments.PriceSwitches.Should().Contain(
+            s => s.StripeSubscriptionId == stripeSubId
+                && s.ProrationBehavior == "none");
+    }
+
+    [Fact]
     public async Task Transfer_admin_revokes_refresh_tokens_for_both_users()
     {
         var actorClient = CreateClient();

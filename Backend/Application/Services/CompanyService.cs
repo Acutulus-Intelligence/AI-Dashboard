@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using Application.Common;
 using Application.Common.Data;
 using Application.Caching;
 using Application.Common.Exceptions;
@@ -938,10 +939,15 @@ public class CompanyService : ICompanyService
 
         var userCount = await _db.Users.CountAsync(u => u.CompanyId == companyId, ct);
 
+        var now = DateTime.UtcNow;
+        var cutoff = now - SubscriptionTiming.RenewalGrace;
+
         var subscription = await _db.CompanySubscriptions
             .AsNoTracking()
             .Include(s => s.Plan)
-            .FirstOrDefaultAsync(s => s.CompanyId == companyId && s.Status == SubscriptionStatus.Active, ct);
+            .Where(s => s.CompanyId == companyId)
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
+            .FirstOrDefaultAsync(ct);
 
         return new CompanyResponse(
             company.Id,
@@ -1028,10 +1034,10 @@ public class CompanyService : ICompanyService
     private async Task EnsureEmailDeliveryAllowedAsync(Guid companyId, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        var hasActiveSubscription = await _db.CompanySubscriptions.AnyAsync(s =>
-            s.CompanyId == companyId &&
-            ((s.Status == SubscriptionStatus.Trial && (s.EndDate == null || s.EndDate > now)) ||
-             (s.Status == SubscriptionStatus.Active && (s.EndDate == null || s.EndDate > now))), ct);
+        var cutoff = now - SubscriptionTiming.RenewalGrace;
+        var hasActiveSubscription = await _db.CompanySubscriptions
+            .Where(s => s.CompanyId == companyId)
+            .AnyAsync(SubscriptionQueries.IsActiveCompany(cutoff), ct);
         if (!hasActiveSubscription)
             throw new SubscriptionRequiredException(
                 "An active company subscription is required to send invitation emails.");
