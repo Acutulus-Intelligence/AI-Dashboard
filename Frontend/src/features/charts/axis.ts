@@ -266,12 +266,3 @@ export function canShowValueLabels(
 export function canShowPointLabels(data: ChartData, compact: boolean): boolean {
   return data.labels.length <= (compact ? 6 : 12);
 }
-
-/** Number of x ticks that fit in a compact chart. */
-export function compactTickCount(compact: boolean): number {
-  return compact ? 4 : 8;
-}
-
-export function isNumericValue(value: ChartValue): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}

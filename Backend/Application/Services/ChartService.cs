@@ -538,7 +538,6 @@ public class ChartService : IChartService
             : null;
     }
 
-
     private async Task<CachedChartResult?> TryGetCachedAsync(
         SavedChart chart,
         Guid userId,
