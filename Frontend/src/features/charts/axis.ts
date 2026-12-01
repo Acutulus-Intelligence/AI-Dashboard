@@ -89,7 +89,7 @@ export function xAxisLayout(labels: string[], compact: boolean): XAxisLayout {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const YEAR_MS = 365 * DAY_MS;
 
-export function timeSpan(values: number[]): number {
+function timeSpan(values: number[]): number {
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
   for (const value of values) {

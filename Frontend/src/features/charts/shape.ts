@@ -1,6 +1,6 @@
 import { param, type ChartData, type ResolvedStyle } from './types';
 
-export const OTHER_LABEL = 'Other';
+const OTHER_LABEL = 'Other';
 
 function measureSum(data: ChartData, index: number): number {
   return data.datasets.reduce((sum, dataset) => {

@@ -1,8 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DashboardGrid from '../src/features/sections/DashboardGrid';
 
 const mocks = vi.hoisted(() => ({ getDashboard: vi.fn() }));
+
+const grid = vi.hoisted(() => ({
+  props: null as null | { cols?: number; layout?: Array<{ i: string; w: number }> },
+}));
+
+const resizeObservers = vi.hoisted(() => [] as Array<{ emit: (width: number) => void }>);
 
 vi.mock('../src/lib/api/dashboards', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/api/dashboards')>();
@@ -19,17 +25,37 @@ vi.mock('../src/features/store/useAuth', () => ({
 }));
 
 vi.mock('react-grid-layout/legacy', () => ({
-  default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  default: (props: {
+    children: React.ReactNode;
+    cols?: number;
+    layout?: Array<{ i: string; w: number }>;
+  }) => {
+    grid.props = props;
+    return <div>{props.children}</div>;
+  },
 }));
 
 class ResizeObserverMock {
+  private callback: (entries: Array<{ contentRect: { width: number } }>) => void;
+
+  constructor(callback: (entries: Array<{ contentRect: { width: number } }>) => void) {
+    this.callback = callback;
+    resizeObservers.push(this);
+  }
+
   observe() {}
   unobserve() {}
   disconnect() {}
+
+  emit(width: number) {
+    this.callback([{ contentRect: { width } }]);
+  }
 }
 
 describe('DashboardGrid text editing', () => {
   beforeEach(() => {
+    resizeObservers.length = 0;
+    grid.props = null;
     vi.stubGlobal('ResizeObserver', ResizeObserverMock);
     mocks.getDashboard.mockResolvedValue({
       id: 'dashboard-1',
@@ -54,6 +80,8 @@ describe('DashboardGrid text editing', () => {
   });
 
   afterEach(() => {
+    resizeObservers.length = 0;
+    grid.props = null;
     vi.unstubAllGlobals();
   });
 
@@ -70,5 +98,18 @@ describe('DashboardGrid text editing', () => {
     view.rerender(<DashboardGrid dashboardId="dashboard-1" editMode />);
     expect(screen.queryByDisplayValue('Hello')).not.toBeInTheDocument();
     expect(screen.getByText('Hello')).toBeInTheDocument();
+  });
+
+  it('collapses to a single full-width column on a phone-width container', async () => {
+    render(<DashboardGrid dashboardId="dashboard-1" editMode={false} />);
+    await screen.findByText('Hello');
+
+    expect(grid.props?.cols).toBe(12);
+    expect(grid.props?.layout?.[0]).toMatchObject({ i: 'text-1', w: 3 });
+
+    act(() => resizeObservers.at(-1)?.emit(390));
+
+    expect(grid.props?.cols).toBe(1);
+    expect(grid.props?.layout?.[0]).toMatchObject({ i: 'text-1', x: 0, w: 1 });
   });
 });

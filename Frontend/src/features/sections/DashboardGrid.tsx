@@ -39,6 +39,7 @@ import {
 } from '../charts/exportChartData';
 import type { ChartData, ChartStyleConfig } from '../charts/types';
 import { ROUTES, graphEditPath } from '../routes';
+import { DASHBOARD_COLS, dashboardColsForWidth, layoutForCols } from './dashboardGridLayout';
 import { updateMatchingChartStyle } from './dashboardWidgetStyle';
 
 export interface DashboardGridHandle {
@@ -93,7 +94,7 @@ interface DashboardSnapshot {
   layout: LayoutItem[];
 }
 
-const COLS = 12;
+const COLS = DASHBOARD_COLS;
 const ROW_HEIGHT = 80;
 const GAP = 16;
 const MIN_W = 2;
@@ -146,12 +147,12 @@ function createId(): string {
   return String(nextId++);
 }
 
-function GridOverlay({ containerHeight, containerWidth }: { containerHeight: number; containerWidth: number }) {
+function GridOverlay({ containerHeight, containerWidth, cols }: { containerHeight: number; containerWidth: number; cols: number }) {
   const rowCount = Math.ceil(containerHeight / (ROW_HEIGHT + GAP));
   const lines: React.ReactNode[] = [];
 
-  for (let i = 1; i < COLS; i++) {
-    const left = i * (containerWidth - GAP) / COLS + GAP / 2;
+  for (let i = 1; i < cols; i++) {
+    const left = i * (containerWidth - GAP) / cols + GAP / 2;
     lines.push(
       <div
         key={`gl-v-${i}`}
@@ -545,9 +546,15 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   const navigate = useNavigate();
   const { user } = useAuth();
   const { width: containerWidth, containerRef } = useContainerWidth();
+  const gridCols = dashboardColsForWidth(containerWidth);
+  const isFullGrid = gridCols === COLS;
 
   const [widgets, setWidgets] = useState<Widget[]>([]);
   const [layout, setLayout] = useState<LayoutItem[]>([]);
+  const displayLayout = useMemo(
+    () => layoutForCols(layout, gridCols),
+    [layout, gridCols],
+  );
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [previousEditMode, setPreviousEditMode] = useState(editMode);
   if (previousEditMode !== editMode) {
@@ -979,9 +986,11 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   }, [dashboardId]);
 
   const handleLayoutChange = useCallback((newLayout: Layout) => {
-    if (!editMode) return;
+    // Narrow grids are a projection of the canonical 12-column layout, so their
+    // coordinates must never overwrite what is saved for the dashboard.
+    if (!editMode || !isFullGrid) return;
     setLayout(newLayout as LayoutItem[]);
-  }, [editMode]);
+  }, [editMode, isFullGrid]);
 
   const addWidget = useCallback(async (savedChartId: string) => {
     try {
@@ -1248,14 +1257,14 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   );
 
   const containerHeight = useMemo(() => {
-    if (layout.length === 0) return GAP;
+    if (displayLayout.length === 0) return GAP;
     let maxBottom = 0;
-    for (const item of layout) {
+    for (const item of displayLayout) {
       const bottom = (item.y + item.h) * (ROW_HEIGHT + GAP) + GAP;
       if (bottom > maxBottom) maxBottom = bottom;
     }
     return maxBottom;
-  }, [layout]);
+  }, [displayLayout]);
 
   const handleClass = editMode
     ? 'drag-handle flex cursor-grab items-center gap-2 active:cursor-grabbing'
@@ -1380,7 +1389,7 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
         }}
       >
         {editMode && (
-        <GridOverlay containerHeight={containerHeight} containerWidth={containerWidth} />
+        <GridOverlay containerHeight={containerHeight} containerWidth={containerWidth} cols={gridCols} />
       )}
       {editMode && (
         <style>{`
@@ -1394,6 +1403,12 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
             overflow: visible !important;
           }
         `}</style>
+      )}
+
+      {editMode && !isFullGrid && (
+        <p className="text-muted-foreground mb-2 text-xs">
+          Rearranging charts is available on a wider screen.
+        </p>
       )}
 
       {crossFilter && (
@@ -1414,18 +1429,18 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
       )}
 
       <GridLayout
-        layout={layout}
-        cols={COLS}
+        layout={displayLayout}
+        cols={gridCols}
         rowHeight={ROW_HEIGHT}
         width={containerWidth}
         margin={[GAP, GAP]}
         compactType="vertical"
         onLayoutChange={handleLayoutChange}
-        isDraggable={editMode}
-        isResizable={editMode}
-        draggableHandle={editMode ? '.drag-handle, .text-drag-handle' : undefined}
+        isDraggable={editMode && isFullGrid}
+        isResizable={editMode && isFullGrid}
+        draggableHandle={editMode && isFullGrid ? '.drag-handle, .text-drag-handle' : undefined}
       >
-        {layout.map((item) => {
+        {displayLayout.map((item) => {
           const widget = widgetById[item.i];
           if (!widget) {
             return <div key={item.i} />;

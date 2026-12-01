@@ -17,7 +17,7 @@ export function configEqual(a: ChartConfigResponse, b: ChartConfigResponse): boo
 }
 
 /** Top-N that affects how many result rows the server returns. */
-export function topNOf(style?: ChartStyleConfig | null): number {
+function topNOf(style?: ChartStyleConfig | null): number {
   const value = style?.params?.topN;
   return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0;
 }

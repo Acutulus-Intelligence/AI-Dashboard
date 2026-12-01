@@ -56,7 +56,7 @@ export function transformResult(res: ChartConfigResponse): ChartData {
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/;
 const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export function toTimestamp(value: unknown): number | null {
+function toTimestamp(value: unknown): number | null {
   if (value instanceof Date) {
     const time = value.getTime();
     return Number.isFinite(time) ? time : null;
