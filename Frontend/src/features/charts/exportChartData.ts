@@ -1,5 +1,8 @@
 import type { ChartData, ChartStyleConfig } from './types';
 import { downloadBlob, slugifyTitle } from './download';
+import { buildHistogram } from './histogram';
+import { shapeForTopN } from './shape';
+import { buildWaterfallRows } from './waterfall';
 
 type SheetUtils = typeof import('xlsx')['utils'];
 type CellMapper = (value: ExportCell) => ExportCell;
@@ -14,6 +17,14 @@ export interface ExportTable {
 /** Excel rejects cells longer than 32,767 characters. */
 const MAX_CELL_CHARS = 32_767;
 const MAX_COLUMN_WIDTH = 40;
+const SINGLE_SERIES_EXPORT_CHARTS = new Set([
+  'pie',
+  'radial',
+  'kpi',
+  'gauge',
+  'funnel',
+  'treemap',
+]);
 
 /** Leading characters spreadsheets treat as the start of a formula. */
 const FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];
@@ -103,17 +114,59 @@ function buildSeriesData(data: ChartData, includeAllDatasets: boolean): ExportTa
 /**
  * Builds the export table for the data the chart actually shows. Raw SQL is
  * never exported: only the chart's axes/series, or the table's visible columns.
+ * Top-N shaping is applied first so a download matches what is on screen.
  */
 export function buildExportTable(
   data: ChartData,
   chartId: string,
   styleConfig?: ChartStyleConfig,
 ): ExportTable {
+  const rawTopN = styleConfig?.params?.topN;
+  const shapedData = shapeForTopN(
+    data,
+    typeof rawTopN === 'number' && Number.isFinite(rawTopN) ? rawTopN : 0,
+    data.aggregation,
+  );
+
   if (chartId === 'table' && styleConfig?.variant !== 'summary') {
-    return buildTableData(data);
+    return buildTableData(shapedData);
   }
-  const includeAllDatasets = chartId !== 'pie' && chartId !== 'radial';
-  return buildSeriesData(data, includeAllDatasets);
+
+  // Heatmaps and pivots need both dimensions, not just the plotted series.
+  if (chartId === 'heatmap' || chartId === 'pivot') {
+    return buildTableData(shapedData);
+  }
+
+  if (chartId === 'waterfall') {
+    const series = shapedData.datasets[0];
+    if (!series) return { header: [], rows: [] };
+
+    const rows = buildWaterfallRows(
+      shapedData.labels,
+      series.values,
+      styleConfig?.params?.showTotals !== false,
+    );
+
+    return {
+      header: ['Step', 'Change', 'Running total'],
+      rows: rows.map((row) => [row.name, row.delta, row.total]),
+    };
+  }
+
+  if (chartId === 'histogram') {
+    const series = shapedData.datasets[0];
+    if (!series) return { header: [], rows: [] };
+
+    const rawBins = styleConfig?.params?.bins;
+    const bins = buildHistogram(series.values, typeof rawBins === 'number' ? rawBins : 12);
+
+    return {
+      header: [shapedData.xAxis?.trim() || 'Value', 'Count'],
+      rows: bins.map((bin) => [bin.label, bin.count]),
+    };
+  }
+
+  return buildSeriesData(shapedData, !SINGLE_SERIES_EXPORT_CHARTS.has(chartId));
 }
 
 /** Cheap check for whether an export would produce rows, without building them. */
@@ -125,6 +178,22 @@ export function hasExportData(
   if (chartId === 'table' && styleConfig?.variant !== 'summary') {
     return (data.queryResult ?? []).some((row) => row && Object.keys(row).length > 0);
   }
+
+  if (chartId === 'heatmap' || chartId === 'pivot') {
+    return (data.queryResult ?? []).some((row) => row && Object.keys(row).length > 0);
+  }
+
+  if (chartId === 'waterfall') {
+    const series = data.datasets[0];
+    return Boolean(
+      series && buildWaterfallRows(data.labels, series.values, true).length > 0,
+    );
+  }
+
+  if (chartId === 'histogram') {
+    return data.datasets.some((dataset) => dataset.values.some((value) => value != null));
+  }
+
   return data.labels.length > 0 && data.datasets.length > 0;
 }
 
@@ -170,6 +239,9 @@ export async function exportChartDataAsExcel(
 
   const { utils, writeFile } = await import('xlsx');
   const book = utils.book_new();
+  // SheetJS writes plain strings as text cells (t: 's'), so they cannot execute
+  // as formulas. Prefixing with an apostrophe would become part of the visible
+  // cell value, so only the CSV path needs formula escaping.
   utils.book_append_sheet(book, toWorksheet(table, (value) => value, utils), 'Data');
   writeFile(book, `${slugifyTitle(title) || 'chart'}.xlsx`);
 }

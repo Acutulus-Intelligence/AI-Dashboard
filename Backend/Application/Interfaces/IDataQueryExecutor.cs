@@ -9,7 +9,7 @@ namespace Application.Interfaces;
 /// </summary>
 public interface IDataQueryExecutor
 {
-    Task<List<Dictionary<string, object?>>> ExecuteAsync(
+    Task<(List<Dictionary<string, object?>> Rows, bool Truncated)> ExecuteAsync(
         IReadOnlyList<string> columnNames,
         IReadOnlyList<string> columnTypes,
         IReadOnlyList<IReadOnlyList<string>> rows,

@@ -29,6 +29,14 @@ jobs:
         run: npm ci
         working-directory: Frontend
 
+      - name: Lint
+        run: npm run lint
+        working-directory: Frontend
+
+      - name: Test
+        run: npm test
+        working-directory: Frontend
+
       # Fails the build on high/critical advisories in the installed tree.
       # Moderate/low are still printed but do not fail.
       - name: Audit dependencies (high/critical)

@@ -20,13 +20,14 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
         _settings = settings.Value;
     }
 
-    public Task<List<Dictionary<string, object?>>> ExecuteAsync(
+    public Task<(List<Dictionary<string, object?>> Rows, bool Truncated)> ExecuteAsync(
         IReadOnlyList<string> columnNames,
         IReadOnlyList<string> columnTypes,
         IReadOnlyList<IReadOnlyList<string>> rows,
         DataQueryModel model,
         CancellationToken ct = default)
     {
+        var truncated = false;
         var typed = new List<Row>(rows.Count);
         foreach (var raw in rows)
         {
@@ -53,13 +54,16 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
 
         var limited = model.Limit.HasValue ? output.Take(Math.Max(model.Limit.Value, 0)) : output;
         var results = limited.ToList();
+        if (results.Count > _settings.QueryMaxRows)
+        {
+            truncated = true;
+            results = results.Take(_settings.QueryMaxRows).ToList();
+        }
 
         var totalBytes = 0L;
         foreach (var row in results)
         {
             ct.ThrowIfCancellationRequested();
-            if (results.Count > _settings.QueryMaxRows)
-                throw new InvalidOperationException($"Query exceeded the maximum row limit of {_settings.QueryMaxRows}.");
             foreach (var (_, value) in row)
             {
                 if (value is not null)
@@ -69,7 +73,7 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
                 throw new InvalidOperationException($"The result exceeded the maximum size of {_settings.QueryMaxBytes} bytes.");
         }
 
-        return Task.FromResult(results);
+        return Task.FromResult((results, truncated));
     }
 
     private List<Dictionary<string, object?>> ApplySort(
@@ -129,8 +133,6 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
             }
 
             groups.Add(new Row(outValues));
-            if (groups.Count > _settings.QueryMaxRows)
-                throw new InvalidOperationException($"Query exceeded the maximum row limit of {_settings.QueryMaxRows}.");
         }
 
         return groups;

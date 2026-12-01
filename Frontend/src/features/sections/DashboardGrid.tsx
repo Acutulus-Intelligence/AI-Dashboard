@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Download, FileQuestion, FileSpreadsheet, FileText, GripHorizontal, Info, MoreHorizontal, Pencil, PlusCircle, RefreshCw, Trash2, X, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import ChartRenderer from '../charts/ChartRenderer';
+import ChartQuickStylePopover from '../components/ChartQuickStylePopover';
 import DashboardRefreshBar, { type RefreshChartOption } from '../components/DashboardRefreshBar';
 import { useAuth } from '../store/useAuth';
 import { useDashboardPolling, DASHBOARD_REFRESH_INTERVAL_MS, type DashboardRefreshOutcome } from '../../hooks/useDashboardPolling';
@@ -28,8 +29,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { getDashboard, saveWidgets, updateDashboardSettings, updateWidgetRefreshSetting, WIDGET_TYPE, TEXT_VARIANT, TEXT_ALIGN_H, TEXT_ALIGN_V, normalizeTextVariant, normalizeTextHorizontalAlign, normalizeTextVerticalAlign, dashboardSaveErrorMessage, type TextVariant, type TextHorizontalAlign, type TextVerticalAlign, type DashboardWidgetItem } from '../../lib/api/dashboards';
-import { executeChart } from '../../lib/api/charts';
-import { transformResult } from '../charts/transform';
+import { executeChart, updateChartStyle } from '../../lib/api/charts';
+import { filterChartData, transformResult } from '../charts/transform';
 import { exportChartAsPng } from '../charts/exportChartImage';
 import {
   exportChartDataAsCsv,
@@ -38,6 +39,8 @@ import {
 } from '../charts/exportChartData';
 import type { ChartData, ChartStyleConfig } from '../charts/types';
 import { ROUTES, graphEditPath } from '../routes';
+import { DASHBOARD_COLS, dashboardColsForWidth, layoutForCols } from './dashboardGridLayout';
+import { updateMatchingChartStyle } from './dashboardWidgetStyle';
 
 export interface DashboardGridHandle {
   addWidget: (savedChartId: string) => void;
@@ -64,6 +67,7 @@ interface ChartWidget {
   title: string;
   data?: ChartData;
   styleConfig?: ChartStyleConfig;
+  warnings?: string[];
   autoRefreshEnabled: boolean | null;
   dataVersion: number;
 }
@@ -90,7 +94,7 @@ interface DashboardSnapshot {
   layout: LayoutItem[];
 }
 
-const COLS = 12;
+const COLS = DASHBOARD_COLS;
 const ROW_HEIGHT = 80;
 const GAP = 16;
 const MIN_W = 2;
@@ -143,12 +147,12 @@ function createId(): string {
   return String(nextId++);
 }
 
-function GridOverlay({ containerHeight, containerWidth }: { containerHeight: number; containerWidth: number }) {
+function GridOverlay({ containerHeight, containerWidth, cols }: { containerHeight: number; containerWidth: number; cols: number }) {
   const rowCount = Math.ceil(containerHeight / (ROW_HEIGHT + GAP));
   const lines: React.ReactNode[] = [];
 
-  for (let i = 1; i < COLS; i++) {
-    const left = i * (containerWidth - GAP) / COLS + GAP / 2;
+  for (let i = 1; i < cols; i++) {
+    const left = i * (containerWidth - GAP) / cols + GAP / 2;
     lines.push(
       <div
         key={`gl-v-${i}`}
@@ -210,6 +214,7 @@ async function addWidgetWithData(
     title: result.title,
     data,
     styleConfig: result.styleConfig ?? undefined,
+    warnings: result.warnings ?? undefined,
     autoRefreshEnabled: null,
     dataVersion: 0,
   }]);
@@ -393,6 +398,7 @@ async function loadDashboardState({
         title: dw.chartTitle ?? previous?.title ?? 'Chart',
         data: previous?.data,
         styleConfig: previous?.styleConfig,
+        warnings: previous?.warnings,
         autoRefreshEnabled: dw.autoRefreshEnabled ?? null,
         dataVersion: previous?.dataVersion ?? 0,
       };
@@ -421,6 +427,7 @@ async function loadDashboardState({
   const results = new Map<string, {
     data: ChartData;
     styleConfig?: ChartStyleConfig;
+    warnings?: string[];
     title: string;
     chartId: string;
     updatedAt: number;
@@ -452,6 +459,7 @@ async function loadDashboardState({
         results.set(widget.id, {
           data: transformResult(result),
           styleConfig: result.styleConfig ?? undefined,
+          warnings: result.warnings ?? undefined,
           title: result.title,
           chartId: result.chartType,
           updatedAt: Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : Date.now(),
@@ -538,10 +546,23 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   const navigate = useNavigate();
   const { user } = useAuth();
   const { width: containerWidth, containerRef } = useContainerWidth();
+  const gridCols = dashboardColsForWidth(containerWidth);
+  const isFullGrid = gridCols === COLS;
 
   const [widgets, setWidgets] = useState<Widget[]>([]);
   const [layout, setLayout] = useState<LayoutItem[]>([]);
+  const displayLayout = useMemo(
+    () => layoutForCols(layout, gridCols),
+    [layout, gridCols],
+  );
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [previousEditMode, setPreviousEditMode] = useState(editMode);
+  if (previousEditMode !== editMode) {
+    setPreviousEditMode(editMode);
+    if (!editMode) setEditingTextId(null);
+  }
+  const [crossFilter, setCrossFilter] = useState<{ column: string; value: string } | null>(null);
+  const isTextEditing = (id: string) => editMode && editingTextId === id;
   const [loadState, setLoadState] = useState<DashboardLoadState>('loading');
   const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -677,6 +698,7 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                     ...item,
                     data: transformResult(result),
                     styleConfig: result.styleConfig ?? undefined,
+                    warnings: result.warnings ?? undefined,
                     title: result.title,
                     chartId: result.chartType,
                     dataVersion: item.dataVersion + 1,
@@ -770,15 +792,23 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
     };
   }, []);
 
-  useEffect(() => {
-    if (!editMode) setEditingTextId(null);
-  }, [editMode]);
-
   const applyDashboardState = useCallback((state: LoadDashboardResult) => {
     setWidgets(state.widgets);
     setLayout(state.layout);
     setChartRuntime(state.runtime);
     lastPersistHashRef.current = persistPayloadHash(state.widgets, state.layout);
+
+    // Drop a cross-filter whose value no longer exists in any chart result.
+    setCrossFilter((previous) => {
+      if (!previous) return previous;
+      const stillExists = state.widgets.some((widget) =>
+        widget.kind === 'chart'
+        && widget.data?.queryResult?.some(
+          (row) => String(row[previous.column] ?? '') === previous.value,
+        ),
+      );
+      return stillExists ? previous : null;
+    });
 
     if (state.succeeded > 0) {
       const updatedAt = state.mode === 'initial'
@@ -857,6 +887,7 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
         if (cancelled) return;
         onLoaded?.(state.name);
         setAutoRefreshEnabled(state.autoRefreshEnabled);
+        setCrossFilter(null);
         applyDashboardState(state);
         setLoadState('ready');
       })
@@ -955,9 +986,11 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   }, [dashboardId]);
 
   const handleLayoutChange = useCallback((newLayout: Layout) => {
-    if (!editMode) return;
+    // Narrow grids are a projection of the canonical 12-column layout, so their
+    // coordinates must never overwrite what is saved for the dashboard.
+    if (!editMode || !isFullGrid) return;
     setLayout(newLayout as LayoutItem[]);
-  }, [editMode]);
+  }, [editMode, isFullGrid]);
 
   const addWidget = useCallback(async (savedChartId: string) => {
     try {
@@ -997,6 +1030,66 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
     setLayout((prev) => prev.filter((item) => item.i !== id));
   }, []);
 
+  const applyPaletteToAll = useCallback(
+    async (palette: string, sourceChartId: string, sourceStyle: ChartStyleConfig) => {
+      const chartsById = new Map<string, ChartWidget>();
+      for (const widget of widgets) {
+        if (widget.kind === 'chart' && widget.savedChartId && !chartsById.has(widget.savedChartId)) {
+          chartsById.set(widget.savedChartId, widget);
+        }
+      }
+      if (!chartsById.size) return undefined;
+      if (
+        !window.confirm(
+          'Apply this palette to all charts? Per-chart colour overrides will be cleared.',
+        )
+      ) {
+        return undefined;
+      }
+
+      const results = await Promise.allSettled(
+        [...chartsById.values()].map((widget) => {
+          const baseStyle = widget.savedChartId === sourceChartId
+            ? sourceStyle
+            : widget.styleConfig;
+          return updateChartStyle(widget.savedChartId, {
+            ...baseStyle,
+            palette,
+            colors: undefined,
+            colorsByKey: undefined,
+          }).then((detail) => ({ id: widget.savedChartId, style: detail.styleConfig ?? null }));
+        }),
+      );
+
+      const updated = new Map<string, ChartStyleConfig | null>();
+      for (const result of results) {
+        if (result.status === 'fulfilled') updated.set(result.value.id, result.value.style);
+      }
+
+      setWidgets((prev) =>
+        prev.map((widget) => {
+          if (widget.kind !== 'chart' || !widget.savedChartId) return widget;
+          return updated.has(widget.savedChartId)
+            ? { ...widget, styleConfig: updated.get(widget.savedChartId) ?? undefined }
+            : widget;
+        }),
+      );
+
+      const failed = results.length - updated.size;
+      if (failed > 0) {
+        toast.warning(
+          `Palette applied to ${updated.size} chart${updated.size === 1 ? '' : 's'}; ${failed} failed.`,
+        );
+      } else {
+        toast.success(`Palette applied to all ${updated.size} charts.`);
+      }
+
+      // Undefined tells the source popover that its chart was not updated.
+      return updated.get(sourceChartId);
+    },
+    [widgets],
+  );
+
   const handleDownloadChart = useCallback(async (widget: ChartWidget) => {
     try {
       await exportChartAsPng(chartNodeRefs.current.get(widget.id), widget.title);
@@ -1005,19 +1098,21 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
     }
   }, []);
 
-  const handleDownloadCsv = useCallback(async (widget: ChartWidget) => {
-    if (!widget.data) return;
+  const handleDownloadCsv = useCallback(async (widget: ChartWidget, data?: ChartData) => {
+    const source = data ?? widget.data;
+    if (!source) return;
     try {
-      await exportChartDataAsCsv(widget.data, widget.chartId, widget.title, widget.styleConfig);
+      await exportChartDataAsCsv(source, widget.chartId, widget.title, widget.styleConfig);
     } catch {
       toast.error('Could not save the chart data.');
     }
   }, []);
 
-  const handleDownloadExcel = useCallback(async (widget: ChartWidget) => {
-    if (!widget.data) return;
+  const handleDownloadExcel = useCallback(async (widget: ChartWidget, data?: ChartData) => {
+    const source = data ?? widget.data;
+    if (!source) return;
     try {
-      await exportChartDataAsExcel(widget.data, widget.chartId, widget.title, widget.styleConfig);
+      await exportChartDataAsExcel(source, widget.chartId, widget.title, widget.styleConfig);
     } catch {
       toast.error('Could not save the chart data.');
     }
@@ -1162,14 +1257,14 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
   );
 
   const containerHeight = useMemo(() => {
-    if (layout.length === 0) return GAP;
+    if (displayLayout.length === 0) return GAP;
     let maxBottom = 0;
-    for (const item of layout) {
+    for (const item of displayLayout) {
       const bottom = (item.y + item.h) * (ROW_HEIGHT + GAP) + GAP;
       if (bottom > maxBottom) maxBottom = bottom;
     }
     return maxBottom;
-  }, [layout]);
+  }, [displayLayout]);
 
   const handleClass = editMode
     ? 'drag-handle flex cursor-grab items-center gap-2 active:cursor-grabbing'
@@ -1294,7 +1389,7 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
         }}
       >
         {editMode && (
-        <GridOverlay containerHeight={containerHeight} containerWidth={containerWidth} />
+        <GridOverlay containerHeight={containerHeight} containerWidth={containerWidth} cols={gridCols} />
       )}
       {editMode && (
         <style>{`
@@ -1310,19 +1405,42 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
         `}</style>
       )}
 
+      {editMode && !isFullGrid && (
+        <p className="text-muted-foreground mb-2 text-xs">
+          Rearranging charts is available on a wider screen.
+        </p>
+      )}
+
+      {crossFilter && (
+        <div className="bg-muted/60 mb-2 flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs">
+          <span className="text-muted-foreground">Filter</span>
+          <span className="font-medium">{crossFilter.column}</span>
+          <span>=</span>
+          <span className="font-medium">{crossFilter.value}</span>
+          <button
+            type="button"
+            onClick={() => setCrossFilter(null)}
+            className="text-muted-foreground hover:text-foreground ml-auto inline-flex size-5 cursor-pointer items-center justify-center rounded-md"
+            aria-label="Clear filter"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
       <GridLayout
-        layout={layout}
-        cols={COLS}
+        layout={displayLayout}
+        cols={gridCols}
         rowHeight={ROW_HEIGHT}
         width={containerWidth}
         margin={[GAP, GAP]}
         compactType="vertical"
         onLayoutChange={handleLayoutChange}
-        isDraggable={editMode}
-        isResizable={editMode}
-        draggableHandle={editMode ? '.drag-handle, .text-drag-handle' : undefined}
+        isDraggable={editMode && isFullGrid}
+        isResizable={editMode && isFullGrid}
+        draggableHandle={editMode && isFullGrid ? '.drag-handle, .text-drag-handle' : undefined}
       >
-        {layout.map((item) => {
+        {displayLayout.map((item) => {
           const widget = widgetById[item.i];
           if (!widget) {
             return <div key={item.i} />;
@@ -1354,7 +1472,7 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                     horizontalAlign={widget.textHorizontalAlign}
                     verticalAlign={widget.textVerticalAlign}
                     editMode={editMode}
-                    isEditing={editingTextId === widget.id}
+                    isEditing={isTextEditing(widget.id)}
                     onStartEdit={() => setEditingTextId(widget.id)}
                     onStopEdit={() => setEditingTextId(null)}
                     onChange={(content) => handleTextChange(widget.id, content)}
@@ -1388,9 +1506,17 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
             );
           }
 
-          const widgetHasExportData = widget.data
-            ? chartHasExportData(widget.data, widget.chartId, widget.styleConfig)
+          const displayData =
+            crossFilter && widget.data
+              ? filterChartData(widget.data, crossFilter.column, crossFilter.value)
+              : widget.data;
+          const widgetHasExportData = displayData
+            ? chartHasExportData(displayData, widget.chartId, widget.styleConfig)
             : false;
+          const noFilterRows =
+            Boolean(crossFilter)
+            && Boolean(displayData)
+            && (displayData?.queryResult?.length ?? 0) === 0;
           const runtime = chartRuntime[widget.id];
           const chartIsRefreshing = runtime?.status === 'refreshing';
 
@@ -1451,6 +1577,29 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                       </Tooltip>
                     )}
 
+                    {widget.warnings?.length ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            className="text-amber-600 hover:text-amber-500 nodrag inline-flex size-7 cursor-pointer items-center justify-center rounded-md"
+                            aria-label="Chart warnings"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <AlertTriangle className="size-3.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" className="max-w-xs text-left">
+                          <ul className="list-disc pl-4">
+                            {widget.warnings.map((warning) => (
+                              <li key={warning}>{warning}</li>
+                            ))}
+                          </ul>
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : null}
+
                     {widget.styleConfig?.info?.trim() && (
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -1468,6 +1617,21 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                           {widget.styleConfig.info}
                         </TooltipContent>
                       </Tooltip>
+                    )}
+
+                    {widget.savedChartId && (
+                      <ChartQuickStylePopover
+                        chartId={widget.savedChartId}
+                        chartType={widget.chartId}
+                        data={displayData}
+                        styleConfig={widget.styleConfig}
+                        onSaved={(style) =>
+                          setWidgets((prev) =>
+                            updateMatchingChartStyle(prev, widget.savedChartId, style),
+                          )
+                        }
+                        onApplyPalette={applyPaletteToAll}
+                      />
                     )}
 
                     {(widget.chartId !== 'map' || widgetHasExportData) && (
@@ -1492,14 +1656,14 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                           )}
                           <DropdownMenuItem
                             disabled={!widgetHasExportData}
-                            onSelect={() => void handleDownloadCsv(widget)}
+                            onSelect={() => void handleDownloadCsv(widget, displayData)}
                           >
                             <FileText />
                             Download CSV
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             disabled={!widgetHasExportData}
-                            onSelect={() => void handleDownloadExcel(widget)}
+                            onSelect={() => void handleDownloadExcel(widget, displayData)}
                           >
                             <FileSpreadsheet />
                             Download Excel
@@ -1550,12 +1714,31 @@ const DashboardGrid = forwardRef<DashboardGridHandle, DashboardGridProps>(functi
                       else chartNodeRefs.current.delete(widget.id);
                     }}
                   >
-                    <ChartRenderer
-                      key={`${widget.id}-${widget.dataVersion}`}
-                      chartId={widget.chartId}
-                      data={widget.data}
-                      styleConfig={widget.styleConfig}
-                    />
+                    {noFilterRows ? (
+                      <div className="text-muted-foreground flex h-full items-center justify-center px-4 text-center text-sm">
+                        No rows match the active filter.
+                      </div>
+                    ) : (
+                      <ChartRenderer
+                        key={`${widget.id}-${widget.dataVersion}`}
+                        chartId={widget.chartId}
+                        data={displayData}
+                        styleConfig={widget.styleConfig}
+                        onCategoryClick={
+                          editMode || !widget.data?.xAxis
+                            ? undefined
+                            : (category) => {
+                                const column = widget.data?.xAxis;
+                                if (!column) return;
+                                setCrossFilter((prev) =>
+                                  prev?.column === column && prev.value === category
+                                    ? null
+                                    : { column, value: category },
+                                );
+                              }
+                        }
+                      />
+                    )}
                   </div>
                 </CardContent>
               </Card>

@@ -35,8 +35,9 @@ public class AiChartConfig
     public ChartStyleConfig? StyleConfig { get; set; }
 
     /// <summary>
-    /// When the model returns <c>styleConfig.colors</c> as a name→colour object,
-    /// held until <see cref="YAxis"/> (or baseline yAxis) is known for expansion.
+    /// Legacy compatibility hook for callers that provide a name→colour map
+    /// separately from <c>StyleConfig.ColorsByKey</c>. Parsed AI responses put
+    /// object-shaped colours directly in <c>StyleConfig.ColorsByKey</c>.
     /// Not part of the API wire format.
     /// </summary>
     [JsonIgnore]
