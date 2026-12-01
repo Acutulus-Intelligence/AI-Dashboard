@@ -38,4 +38,31 @@ public sealed class SqlMaskingTests
 
         masked.Should().NotContain("customer secret");
     }
+
+    [Theory]
+    [InlineData(DbProvider.PostgreSql)]
+    [InlineData(DbProvider.SqlServer)]
+    [InlineData(DbProvider.Sqlite)]
+    public void Ordinary_strings_do_not_treat_backslash_as_an_escape(DbProvider provider)
+    {
+        var masked = SqlMasking.MaskLiteralsAndComments(
+            "SELECT '\\' AS note, pg_read_file('/etc/passwd')",
+            provider);
+
+        masked.Should().Contain("pg_read_file");
+    }
+
+    [Theory]
+    [InlineData(DbProvider.MySql, "SELECT 'It\\'s INTO' AS note, load_file('/tmp/x')", "load_file")]
+    [InlineData(DbProvider.PostgreSql, "SELECT E'It\\'s INTO' AS note, pg_read_file('/etc/passwd')", "pg_read_file")]
+    public void Backslash_escaped_quotes_stay_inside_strings(
+        DbProvider provider,
+        string sql,
+        string followingFunction)
+    {
+        var masked = SqlMasking.MaskLiteralsAndComments(sql, provider);
+
+        masked.Should().NotContain("INTO");
+        masked.Should().Contain(followingFunction);
+    }
 }

@@ -35,24 +35,29 @@ public class XlsxFileParser : IDatasetFileParser
         var sheet = workbook.Worksheets.FirstOrDefault()
             ?? throw new InvalidDataException("The workbook contains no worksheets.");
 
-        var lastRow = sheet.LastRowUsed()?.RowNumber() ?? 0;
-        var lastColumn = sheet.LastColumnUsed()?.ColumnNumber() ?? 0;
+        var usedRange = sheet.RangeUsed()
+            ?? throw new InvalidDataException("The workbook contains no data.");
 
-        if (lastRow == 0 || lastColumn == 0)
-            throw new InvalidDataException("The workbook contains no data.");
+        var firstRow = usedRange.RangeAddress.FirstAddress.RowNumber;
+        var firstColumn = usedRange.RangeAddress.FirstAddress.ColumnNumber;
+        var rowCount = usedRange.RowCount();
+        var columnCount = usedRange.ColumnCount();
 
-        if (lastRow - 1 > _settings.MaxRows)
+        if (rowCount - 1 > _settings.MaxRows)
             throw new ArgumentException($"Files may have at most {_settings.MaxRows} rows.");
 
-        if (lastColumn > _settings.MaxColumns)
+        if (columnCount > _settings.MaxColumns)
             throw new ArgumentException($"Files may have at most {_settings.MaxColumns} columns.");
 
-        var rawRows = new List<string[]>(lastRow);
-        for (var rowNumber = 1; rowNumber <= lastRow; rowNumber++)
+        var rawRows = new List<string[]>(rowCount);
+        for (var rowOffset = 0; rowOffset < rowCount; rowOffset++)
         {
-            var values = new string[lastColumn];
-            for (var columnNumber = 1; columnNumber <= lastColumn; columnNumber++)
-                values[columnNumber - 1] = CellToText(sheet.Cell(rowNumber, columnNumber));
+            var values = new string[columnCount];
+            for (var columnOffset = 0; columnOffset < columnCount; columnOffset++)
+            {
+                values[columnOffset] = CellToText(
+                    sheet.Cell(firstRow + rowOffset, firstColumn + columnOffset));
+            }
 
             rawRows.Add(values);
         }

@@ -139,6 +139,7 @@ public static partial class ChartRefineMerger
             DecimalMode = NormalizeDecimalMode(ai.DecimalMode),
             Palette = NormalizePalette(ai.Palette),
             Colors = ClampColorsToAllowlist(ai.Colors, allowedColors),
+            ColorsByKey = ClampColorsByKey(ai.ColorsByKey, allowedColors),
             Params = FilterAiParams(ai.Params, chartType),
         };
 
@@ -157,6 +158,7 @@ public static partial class ChartRefineMerger
             && result.DecimalMode is null
             && result.Palette is null
             && result.Colors is null
+            && result.ColorsByKey is null
             && result.Params is null)
             return null;
 
@@ -295,6 +297,9 @@ public static partial class ChartRefineMerger
             DecimalMode = style.DecimalMode,
             Palette = style.Palette,
             Colors = style.Colors is null ? null : [.. style.Colors],
+            ColorsByKey = style.ColorsByKey is null
+                ? null
+                : new Dictionary<string, string>(style.ColorsByKey, StringComparer.OrdinalIgnoreCase),
             Params = FilterAiParams(style.Params, chartType),
         };
 
@@ -308,10 +313,47 @@ public static partial class ChartRefineMerger
             && slim.DecimalMode is null
             && slim.Palette is null
             && slim.Colors is null
+            && slim.ColorsByKey is null
             && slim.Params is null)
             return null;
 
         return slim;
+    }
+
+    private static readonly HashSet<string> CategoryColourCharts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pie",
+        "radial",
+        "funnel",
+        "treemap",
+    };
+
+    /// <summary>
+    /// Explains which names the AI should use as keys for explicit colour
+    /// overrides. Category-coloured charts use x-axis labels; other charts use
+    /// yAxis series names.
+    /// </summary>
+    public static string ResolveColorAxis(
+        string chartType,
+        ChartStyleConfig? style,
+        int yAxisCount)
+    {
+        var canonical = ChartCatalog.CanonicalId(chartType) ?? chartType;
+        if (CategoryColourCharts.Contains(canonical))
+            return "category";
+
+        if (canonical.Equals("bar", StringComparison.OrdinalIgnoreCase)
+            && yAxisCount <= 1
+            && !string.Equals(style?.Variant, "stacked", StringComparison.OrdinalIgnoreCase)
+            && style?.Params is not null
+            && style.Params.TryGetValue("colorBy", out var colorBy)
+            && colorBy.ValueKind == JsonValueKind.String
+            && string.Equals(colorBy.GetString(), "category", StringComparison.OrdinalIgnoreCase))
+        {
+            return "category";
+        }
+
+        return "series";
     }
 
     /// <summary>
@@ -377,6 +419,77 @@ public static partial class ChartRefineMerger
             list.RemoveAt(list.Count - 1);
 
         return list.Exists(c => c.Length > 0) ? list : null;
+    }
+
+    /// <summary>
+    /// Clamps keyed category/series overrides while preserving their names. Keys
+    /// intentionally do not have to exist in the current result: a refine prompt
+    /// may name a category that the model never received as row data.
+    /// </summary>
+    public static Dictionary<string, string>? ClampColorsByKey(
+        IReadOnlyDictionary<string, string>? colors,
+        IReadOnlyList<string>? allowedColors)
+    {
+        if (colors is null || colors.Count == 0 || allowedColors is null || allowedColors.Count == 0)
+            return null;
+
+        var clamped = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawKey, rawColor) in colors)
+        {
+            if (clamped.Count >= 64) break;
+            var key = rawKey.Trim();
+            if (key.Length == 0 || string.IsNullOrWhiteSpace(rawColor)) continue;
+
+            var color = SnapColorToAllowlist(rawColor, allowedColors);
+            if (color is not null)
+                clamped[key] = color;
+        }
+
+        return clamped.Count > 0 ? clamped : null;
+    }
+
+    private static Dictionary<string, string>? MergeColorsByKey(
+        IReadOnlyDictionary<string, string>? baseline,
+        IReadOnlyDictionary<string, string>? ai)
+    {
+        if (ai is null || ai.Count == 0)
+            return baseline is null
+                ? null
+                : new Dictionary<string, string>(baseline, StringComparer.OrdinalIgnoreCase);
+
+        var merged = baseline is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(baseline, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, color) in ai)
+            merged[key] = color;
+
+        return merged.Count > 0 ? merged : null;
+    }
+
+    private static List<string>? MergePositionalColors(
+        IReadOnlyList<string>? baseline,
+        IReadOnlyList<string>? ai)
+    {
+        if (ai is null || ai.Count == 0)
+            return baseline is null ? null : [.. baseline];
+
+        var count = Math.Max(baseline?.Count ?? 0, ai.Count);
+        var merged = new List<string>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var aiColor = i < ai.Count ? ai[i] : string.Empty;
+            if (!string.IsNullOrWhiteSpace(aiColor))
+                merged.Add(aiColor);
+            else if (baseline is not null && i < baseline.Count)
+                merged.Add(baseline[i]);
+            else
+                merged.Add(string.Empty);
+        }
+
+        while (merged.Count > 0 && string.IsNullOrWhiteSpace(merged[^1]))
+            merged.RemoveAt(merged.Count - 1);
+
+        return merged.Count > 0 ? merged : null;
     }
 
     /// <summary>
@@ -573,6 +686,7 @@ public static partial class ChartRefineMerger
 
         var aiFields = TakeAiControlledStyleFields(ai, chartType, allowedColors);
         var aiSetPalette = !string.IsNullOrWhiteSpace(aiFields?.Palette);
+        var aiSetKeyed = aiFields?.ColorsByKey is { Count: > 0 };
         var aiSetColors = HasNonEmptyColorSlot(aiFields?.Colors);
 
         string? palette;
@@ -581,17 +695,28 @@ public static partial class ChartRefineMerger
 
         if (aiSetPalette)
         {
-            // Theme palette mode — drop any slice colours (including baseline).
+            // Theme palette mode — drop every explicit colour override.
             palette = aiFields!.Palette;
             colors = null;
             colorsByKey = null;
         }
+        else if (aiSetKeyed)
+        {
+            // Partial category/series overrides: changed keys win, all untouched
+            // baseline keys stay. A baseline palette can remain the fallback.
+            palette = baseline?.Palette;
+            colors = baseline?.Colors is null ? null : [.. baseline.Colors];
+            colorsByKey = MergeColorsByKey(baseline?.ColorsByKey, aiFields!.ColorsByKey);
+        }
         else if (aiSetColors)
         {
-            // Slice colour mode — drop palette.
+            // Positional overrides are merged slot by slot so an AI array that
+            // mentions one colour cannot wipe the other existing assignments.
             palette = null;
-            colors = [.. aiFields!.Colors!];
-            colorsByKey = null;
+            colors = MergePositionalColors(baseline?.Colors, aiFields!.Colors);
+            colorsByKey = baseline?.ColorsByKey is null
+                ? null
+                : new Dictionary<string, string>(baseline.ColorsByKey, StringComparer.OrdinalIgnoreCase);
         }
         else
         {
@@ -600,7 +725,7 @@ public static partial class ChartRefineMerger
             colors = baseline?.Colors is null ? null : [.. baseline.Colors];
             colorsByKey = baseline?.ColorsByKey is null
                 ? null
-                : new Dictionary<string, string>(baseline.ColorsByKey);
+                : new Dictionary<string, string>(baseline.ColorsByKey, StringComparer.OrdinalIgnoreCase);
         }
 
         var result = new ChartStyleConfig

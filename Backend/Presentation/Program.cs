@@ -3,6 +3,7 @@ using System.Text;
 using System.Threading.RateLimiting;
 using Application.Caching;
 using Application.Common.Mapping;
+using Application.Concurrency;
 using Application.Datasets;
 using Application.Interfaces;
 using Application.Services;
@@ -132,6 +133,7 @@ builder.Services.AddSingleton<IChartCacheInvalidationHandler>(sp => sp.GetRequir
 builder.Services.AddHostedService<ChartCacheInvalidationSubscriber>();
 builder.Services.AddScoped<IChartCacheInvalidator, ChartCacheInvalidator>();
 builder.Services.AddSingleton<IKeyedAsyncLock, KeyedAsyncLock>();
+builder.Services.AddSingleton<IKeyedAsyncSemaphore, KeyedAsyncSemaphore>();
 
 // External database connections
 builder.Services.AddScoped<IExternalConnectionService, ExternalConnectionService>();

@@ -13,8 +13,6 @@ namespace Application.Services;
 /// </summary>
 public static class ChartResultNormalizer
 {
-    private const int SampleSize = 50;
-
     /// <summary>
     /// Mutates <paramref name="config"/> so its axes name real result columns.
     /// Returns false when the result has no columns at all.
@@ -139,7 +137,7 @@ public static class ChartResultNormalizer
     }
 
     private static bool HasValue(IReadOnlyList<Dictionary<string, object?>> rows, string key) =>
-        rows.Take(SampleSize).Any(r => r.TryGetValue(key, out var value) && !IsNullValue(value));
+        rows.Any(r => r.TryGetValue(key, out var value) && !IsNullValue(value));
 
     /// <summary>
     /// A missing value. Rows that round-trip through the chart result cache are
@@ -154,7 +152,7 @@ public static class ChartResultNormalizer
         var sampled = 0;
         var numeric = 0;
 
-        foreach (var row in rows.Take(SampleSize))
+        foreach (var row in rows)
         {
             if (!row.TryGetValue(key, out var value) || IsNullValue(value))
                 continue;

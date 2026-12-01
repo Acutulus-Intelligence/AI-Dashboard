@@ -66,18 +66,30 @@ public static class GeneratedChartGrounding
                    string.Join(", ", ChartCatalog.Palettes.Select(p => p.Id)) + ".";
         }
 
-        if (style.Colors is { Count: > 0 } && allowedColors is { Count: > 0 })
+        if (allowedColors is { Count: > 0 })
         {
-            var unknown = style.Colors
+            var unknownColors = (style.Colors ?? [])
                 .Where(c => !string.IsNullOrWhiteSpace(c)
                             && ChartRefineMerger.SnapColorToAllowlist(c, allowedColors) is null)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             // Invalid colours are clamped later; still tell the model so a retry can fix them.
-            if (unknown.Count > 0)
+            if (unknownColors.Count > 0)
             {
-                return $"styleConfig.colors contains values not in the account allowlist: {string.Join(", ", unknown)}. " +
+                return $"styleConfig.colors contains values not in the account allowlist: {string.Join(", ", unknownColors)}. " +
+                       $"Allowed: {string.Join(", ", allowedColors)}.";
+            }
+
+            var unknownKeyed = (style.ColorsByKey?.Values ?? Enumerable.Empty<string>())
+                .Where(c => !string.IsNullOrWhiteSpace(c)
+                            && ChartRefineMerger.SnapColorToAllowlist(c, allowedColors) is null)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (unknownKeyed.Count > 0)
+            {
+                return $"styleConfig.colorsByKey contains values not in the account allowlist: {string.Join(", ", unknownKeyed)}. " +
                        $"Allowed: {string.Join(", ", allowedColors)}.";
             }
         }

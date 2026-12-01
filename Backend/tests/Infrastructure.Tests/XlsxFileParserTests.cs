@@ -11,18 +11,24 @@ public sealed class XlsxFileParserTests
     private static XlsxFileParser CreateParser(DatasetSettings settings) =>
         new(Options.Create(settings));
 
-    private static byte[] BuildWorkbook(int dataRows, int columns)
+    private static byte[] BuildWorkbook(
+        int dataRows,
+        int columns,
+        int firstRow = 1,
+        int firstColumn = 1)
     {
         using var workbook = new XLWorkbook();
         var sheet = workbook.AddWorksheet("Data");
 
         for (var column = 1; column <= columns; column++)
-            sheet.Cell(1, column).Value = $"col{column}";
+            sheet.Cell(firstRow, firstColumn + column - 1).Value = $"col{column}";
 
         for (var row = 1; row <= dataRows; row++)
         {
             for (var column = 1; column <= columns; column++)
-                sheet.Cell(row + 1, column).Value = row * 10 + column;
+            {
+                sheet.Cell(firstRow + row, firstColumn + column - 1).Value = row * 10 + column;
+            }
         }
 
         using var stream = new MemoryStream();
@@ -47,6 +53,39 @@ public sealed class XlsxFileParserTests
         headers.Should().Equal("col1", "col2");
         rows.Should().HaveCount(2);
         rows[0].Should().Equal("11", "12");
+    }
+
+    [Fact]
+    public void Parses_a_workbook_whose_used_range_does_not_start_at_a1()
+    {
+        var parser = CreateParser(new DatasetSettings { MaxRows = 1, MaxColumns = 2 });
+        using var stream = new MemoryStream(BuildWorkbook(
+            dataRows: 1,
+            columns: 2,
+            firstRow: 2,
+            firstColumn: 2));
+
+        var (headers, rows) = parser.Parse(stream);
+
+        headers.Should().Equal("col1", "col2");
+        rows.Should().HaveCount(1);
+        rows[0].Should().Equal("11", "12");
+    }
+
+    [Fact]
+    public void Limits_use_the_used_range_dimensions_instead_of_absolute_coordinates()
+    {
+        var parser = CreateParser(new DatasetSettings { MaxRows = 1, MaxColumns = 2 });
+        using var stream = new MemoryStream(BuildWorkbook(
+            dataRows: 1,
+            columns: 2,
+            firstRow: 100,
+            firstColumn: 100));
+
+        var (headers, rows) = parser.Parse(stream);
+
+        headers.Should().HaveCount(2);
+        rows.Should().HaveCount(1);
     }
 
     [Fact]

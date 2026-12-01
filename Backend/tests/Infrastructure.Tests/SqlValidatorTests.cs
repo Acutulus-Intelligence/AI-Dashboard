@@ -94,4 +94,82 @@ public sealed class SqlValidatorTests
             DbProvider.PostgreSql,
             out var error).Should().BeTrue(error);
     }
+
+    [Fact]
+    public void Rejects_postgres_blocked_function_after_an_ordinary_backslash_string()
+    {
+        _validator.IsSelectOnly(
+            "SELECT '\\' AS note, pg_read_file('/etc/passwd')",
+            DbProvider.PostgreSql,
+            out var error).Should().BeFalse(error);
+
+        error.Should().Be("Query contains a blocked function.");
+    }
+
+    [Fact]
+    public void Rejects_sql_server_into_after_an_ordinary_backslash_string()
+    {
+        _validator.IsSelectOnly(
+            "SELECT '\\' AS note INTO #temp FROM orders",
+            DbProvider.SqlServer,
+            out var error).Should().BeFalse(error);
+
+        error.Should().Be("Query contains a forbidden INTO clause.");
+    }
+
+    [Fact]
+    public void Rejects_sqlite_multiple_statements_after_an_ordinary_backslash_string()
+    {
+        _validator.IsSelectOnly(
+            "SELECT '\\' AS note; DELETE FROM orders",
+            DbProvider.Sqlite,
+            out var error).Should().BeFalse(error);
+    }
+
+    [Theory]
+    [InlineData(DbProvider.MySql, "SELECT 'It\\'s INTO' AS note")]
+    [InlineData(DbProvider.PostgreSql, "SELECT E'It\\'s INTO' AS note")]
+    public void Allows_backslash_escaped_quotes_in_applicable_strings(DbProvider provider, string sql)
+    {
+        _validator.IsSelectOnly(sql, provider, out var error).Should().BeTrue(error);
+    }
+
+    [Theory]
+    [InlineData(DbProvider.PostgreSql, "SELECT * FROM orders FOR SHARE")]
+    [InlineData(DbProvider.PostgreSql, "SELECT * FROM orders FOR KEY SHARE")]
+    [InlineData(DbProvider.PostgreSql, "SELECT * FROM orders FOR UPDATE")]
+    [InlineData(DbProvider.PostgreSql, "SELECT * FROM orders FOR NO KEY UPDATE")]
+    [InlineData(DbProvider.MySql, "SELECT * FROM orders FOR SHARE")]
+    [InlineData(DbProvider.MySql, "SELECT * FROM orders FOR UPDATE")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders WITH (TABLOCKX)")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders WITH (HOLDLOCK)")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders WITH (UPDLOCK)")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders WITH (XLOCK)")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders WITH (PAGLOCK)")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders WITH (ROWLOCK, UPDLOCK, HOLDLOCK)")]
+    public void Rejects_locking_clauses_and_table_lock_hints(DbProvider provider, string sql)
+    {
+        _validator.IsSelectOnly(sql, provider, out var error).Should().BeFalse(error);
+
+        error.Should().Be("Query contains a forbidden locking clause.");
+    }
+
+    [Theory]
+    [InlineData(DbProvider.PostgreSql, "SELECT 'FOR SHARE, FOR KEY SHARE, FOR NO KEY UPDATE' AS note")]
+    [InlineData(DbProvider.MySql, "SELECT 'FOR SHARE' AS note # FOR UPDATE")]
+    [InlineData(DbProvider.SqlServer, "SELECT 'WITH (TABLOCKX, HOLDLOCK, UPDLOCK, XLOCK, PAGLOCK)' AS note")]
+    [InlineData(DbProvider.SqlServer, "SELECT * FROM orders -- WITH (TABLOCKX, HOLDLOCK)")]
+    public void Allows_locking_words_in_literals_and_comments(DbProvider provider, string sql)
+    {
+        _validator.IsSelectOnly(sql, provider, out var error).Should().BeTrue(error);
+    }
+
+    [Fact]
+    public void Allows_sql_server_table_hints_that_are_not_forbidden_locks()
+    {
+        _validator.IsSelectOnly(
+            "SELECT * FROM orders WITH (NOLOCK)",
+            DbProvider.SqlServer,
+            out var error).Should().BeTrue(error);
+    }
 }

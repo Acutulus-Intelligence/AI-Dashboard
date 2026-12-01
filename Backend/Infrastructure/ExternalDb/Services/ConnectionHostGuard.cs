@@ -17,14 +17,28 @@ public sealed class ConnectionHostGuard
         _settings = settings.Value;
     }
 
-    public async Task EnsureSafeAsync(
+    public async Task<string> EnsureSafeAsync(
         DbProvider provider,
         string connectionString,
         CancellationToken ct = default)
     {
+        // Re-apply the current security policy to legacy stored strings as well
+        // as newly created connections. The driver performs its own DNS lookup
+        // after this check, so a small DNS-rebinding window remains.
+        if (!ConnectionStringSecurity.TryNormalize(
+                connectionString,
+                provider,
+                _settings.RequireTls,
+                out var normalized,
+                out var securityError,
+                _settings.VerifyServerCertificate))
+        {
+            throw new InvalidOperationException(securityError);
+        }
+
         if (!ConnectionStringParts.TryRead(
                 provider,
-                connectionString,
+                normalized,
                 out var host,
                 out _,
                 out _,
@@ -44,5 +58,7 @@ public sealed class ConnectionHostGuard
         {
             throw new InvalidOperationException("This host is not allowed.");
         }
+
+        return normalized;
     }
 }

@@ -346,6 +346,13 @@ public class CollectionService : ICollectionService
                 SeriesColourSlots = request.CurrentChart.YAxis
                     .Select((name, i) => $"{i}={name}")
                     .ToList(),
+                ColourAxis = ChartRefineMerger.ResolveColorAxis(
+                    request.CurrentChart.ChartType,
+                    request.CurrentChart.StyleConfig,
+                    request.CurrentChart.YAxis.Count),
+                ExistingColourKeys = request.CurrentChart.StyleConfig?.ColorsByKey?.Keys
+                    .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+                    .ToList() ?? [],
                 request.CurrentChart.Aggregation,
                 request.CurrentChart.GroupBy,
                 request.CurrentChart.DataModel,
@@ -430,13 +437,17 @@ public class CollectionService : ICollectionService
         if (groundingError is not null)
             throw new InvalidOperationException(groundingError);
 
-        var result = await _dataQueryExecutor.ExecuteAsync(columnNames, columnTypes, rows, config.DataModel, ct);
+        var (result, truncated) = await _dataQueryExecutor.ExecuteAsync(
+            columnNames, columnTypes, rows, config.DataModel, ct);
 
-        ChartResultNormalizer.Normalize(config, result);
+        var warnings = new List<string>();
+        if (truncated)
+            warnings.Add("The result was truncated at the configured row limit.");
+        ChartResultNormalizer.Normalize(config, result, warnings);
         var allowTypeChange = request.CurrentChart is null
             && request.Mode != "prefab"
             && !ChartTypeIntent.PromptNamesChartType(request.Prompt);
-        ChartLint.Apply(config, result, allowTypeChange);
+        ChartLint.Apply(config, result, allowTypeChange, warnings);
         var shapedRows = ChartResultShaper.Shape(config, result);
 
         _audit.Record(new AuditEntry(
@@ -461,7 +472,9 @@ public class CollectionService : ICollectionService
             string.Empty,
             shapedRows,
             config.StyleConfig,
-            config.DataModel);
+            config.DataModel,
+            Warnings: warnings.Count > 0 ? warnings : null,
+            Truncated: truncated);
     }
 
     private static string BuildPrefabPrompt(string? chartType, string? description)

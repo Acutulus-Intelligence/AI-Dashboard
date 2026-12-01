@@ -526,8 +526,11 @@ public sealed class ChartCacheRoutesTests
             var sql = $"SELECT category, SUM(amount) AS amount FROM {tableName} GROUP BY category";
             var chartId = await CreateChartAsync(client, connectionId, tableName, sql);
 
-            (await client.PostAsync($"/api/charts/{chartId}/execute", null)).StatusCode.Should()
-                .Be(HttpStatusCode.OK);
+            var first = await client.PostAsync($"/api/charts/{chartId}/execute", null);
+            first.StatusCode.Should().Be(HttpStatusCode.OK);
+            first.Headers.ETag.Should().NotBeNull();
+            first.Headers.CacheControl?.Private.Should().BeTrue();
+            first.Headers.CacheControl?.NoCache.Should().BeTrue();
 
             await ExecuteExternalSqlAsync(
                 $"UPDATE {tableName} SET amount = 99 WHERE category = 'A';");
@@ -537,11 +540,24 @@ public sealed class ChartCacheRoutesTests
                 new UpdateChartStyleRequest(new ChartStyleConfig { Palette = "cool" }));
             styleUpdate.StatusCode.Should().Be(HttpStatusCode.OK);
 
-            var afterStyle = await client.PostAsync($"/api/charts/{chartId}/execute", null);
+            using var afterStyleRequest = new HttpRequestMessage(
+                HttpMethod.Post, $"/api/charts/{chartId}/execute");
+            afterStyleRequest.Headers.TryAddWithoutValidation("If-None-Match", first.Headers.ETag!.Tag);
+            var afterStyle = await client.SendAsync(afterStyleRequest);
             afterStyle.StatusCode.Should().Be(HttpStatusCode.OK);
+            afterStyle.Headers.ETag.Should().NotBeNull();
+            afterStyle.Headers.ETag!.Tag.Should().NotBe(first.Headers.ETag.Tag);
             using var afterStyleDoc = JsonDocument.Parse(await afterStyle.Content.ReadAsStringAsync());
+            afterStyleDoc.RootElement.GetProperty("styleConfig")
+                .GetProperty("palette").GetString().Should().Be("cool");
             afterStyleDoc.RootElement.GetProperty("queryResult")[0]
                 .GetProperty("amount").GetDouble().Should().Be(10); // still cached, style-only change
+
+            using var revalidatedRequest = new HttpRequestMessage(
+                HttpMethod.Post, $"/api/charts/{chartId}/execute");
+            revalidatedRequest.Headers.TryAddWithoutValidation("If-None-Match", afterStyle.Headers.ETag.Tag);
+            var revalidated = await client.SendAsync(revalidatedRequest);
+            revalidated.StatusCode.Should().Be(HttpStatusCode.NotModified);
 
             (await client.DeleteAsync($"/api/charts/{chartId}")).StatusCode.Should()
                 .Be(HttpStatusCode.NoContent);

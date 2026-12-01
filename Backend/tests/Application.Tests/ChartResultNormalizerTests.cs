@@ -218,6 +218,36 @@ public class ChartResultNormalizerTests
     }
 
     [Fact]
+    public void Numeric_detection_scans_beyond_initial_null_rows()
+    {
+        var config = Config(yAxis: ["amount"]);
+        var rows = Enumerable.Range(0, 50)
+            .Select(_ => Row(("category", "A"), ("amount", null)))
+            .ToList();
+        rows.Add(Row(("category", "B"), ("amount", 42)));
+
+        ChartResultNormalizer.Normalize(config, rows);
+
+        config.ChartType.Should().Be("bar");
+        config.YAxis.Should().Equal("amount");
+    }
+
+    [Fact]
+    public void Categorical_detection_scans_beyond_initial_null_rows()
+    {
+        var config = Config(xAxis: "missing", yAxis: ["amount"]);
+        var rows = Enumerable.Range(0, 50)
+            .Select(_ => Row(("empty", null), ("late_category", null), ("amount", null)))
+            .ToList();
+        rows.Add(Row(("empty", null), ("late_category", "Later"), ("amount", 42)));
+
+        ChartResultNormalizer.Normalize(config, rows);
+
+        config.XAxis.Should().Be("late_category");
+        config.YAxis.Should().Equal("amount");
+    }
+
+    [Fact]
     public void Json_element_numbers_from_the_cache_count_as_numeric()
     {
         // Redis-cached chart rows deserialize every value as JsonElement.

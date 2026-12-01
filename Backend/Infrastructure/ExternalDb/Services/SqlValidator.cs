@@ -136,13 +136,9 @@ public partial class SqlValidator : ISqlValidator
             return true;
         }
 
-        if (ForUpdatePattern().IsMatch(maskedSql))
-        {
-            errorMessage = "Query contains a forbidden locking clause.";
-            return true;
-        }
-
-        if (LockInShareModePattern().IsMatch(maskedSql))
+        if (LockingClausePattern().IsMatch(maskedSql)
+            || LockInShareModePattern().IsMatch(maskedSql)
+            || TableLockHintPattern().IsMatch(maskedSql))
         {
             errorMessage = "Query contains a forbidden locking clause.";
             return true;
@@ -195,11 +191,14 @@ public partial class SqlValidator : ISqlValidator
     [GeneratedRegex(@"\bWAITFOR\b", RegexOptions.IgnoreCase)]
     private static partial Regex WaitForPattern();
 
-    [GeneratedRegex(@"\bFOR\s+UPDATE\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ForUpdatePattern();
+    [GeneratedRegex(@"\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex LockingClausePattern();
 
     [GeneratedRegex(@"\bLOCK\s+IN\s+SHARE\s+MODE\b", RegexOptions.IgnoreCase)]
     private static partial Regex LockInShareModePattern();
+
+    [GeneratedRegex(@"\bWITH\s*\([^)]*\b(?:TABLOCKX|HOLDLOCK|UPDLOCK|XLOCK|PAGLOCK)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex TableLockHintPattern();
 
     [GeneratedRegex(@"\bPROCEDURE\s+ANALYSE\b", RegexOptions.IgnoreCase)]
     private static partial Regex ProcedureAnalysePattern();

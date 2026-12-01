@@ -111,6 +111,65 @@ public class ChartResultShaperTests
     }
 
     [Fact]
+    public void Grouped_top_n_keeps_every_series_and_builds_other_per_series()
+    {
+        var config = Config("bar", 1);
+        config.GroupBy = "series";
+        var rows = new List<Dictionary<string, object?>>
+        {
+            new() { ["category"] = "A", ["series"] = "X", ["amount"] = 10 },
+            new() { ["category"] = "A", ["series"] = "Y", ["amount"] = 20 },
+            new() { ["category"] = "B", ["series"] = "X", ["amount"] = 100 },
+            new() { ["category"] = "B", ["series"] = "Y", ["amount"] = 1 },
+        };
+
+        var shaped = ChartResultShaper.Shape(config, rows);
+
+        shaped.Should().HaveCount(4);
+        shaped.Select(row => row["category"]?.ToString()).Should().Equal("B", "B", "Other", "Other");
+        shaped.Select(row => row["series"]?.ToString()).Should().Equal("X", "Y", "X", "Y");
+        shaped[0]["amount"].Should().Be(100);
+        shaped[1]["amount"].Should().Be(1);
+        shaped[2]["amount"].Should().Be(10d);
+        shaped[3]["amount"].Should().Be(20d);
+    }
+
+    [Fact]
+    public void Grouped_top_n_ranks_categories_by_their_combined_score()
+    {
+        var config = Config("bar", 1);
+        config.GroupBy = "series";
+        var rows = new List<Dictionary<string, object?>>
+        {
+            new() { ["category"] = "A", ["series"] = "X", ["amount"] = 60 },
+            new() { ["category"] = "A", ["series"] = "Y", ["amount"] = 60 },
+            new() { ["category"] = "B", ["series"] = "X", ["amount"] = 100 },
+            new() { ["category"] = "B", ["series"] = "Y", ["amount"] = 1 },
+        };
+
+        var shaped = ChartResultShaper.Shape(config, rows);
+
+        shaped.Select(row => row["category"]?.ToString()).Should().Equal("A", "A", "Other", "Other");
+        shaped.Take(2).Select(row => row["amount"]).Should().Equal(60, 60);
+        shaped.Skip(2).Select(row => row["amount"]).Should().Equal(100d, 1d);
+    }
+
+    [Fact]
+    public void Group_by_matching_x_axis_uses_ungrouped_shaping()
+    {
+        var config = Config("bar", 3);
+        config.GroupBy = "category";
+        var rows = Rows(("a", 5), ("b", 30), ("c", 10), ("d", 20), ("e", 1));
+
+        var shaped = ChartResultShaper.Shape(config, rows);
+
+        shaped.Should().HaveCount(4);
+        shaped.Take(3).Select(row => row["category"]?.ToString()).Should().Equal("b", "d", "c");
+        shaped[3]["category"].Should().Be(ChartResultShaper.OtherLabel);
+        shaped[3]["amount"].Should().Be(6d);
+    }
+
+    [Fact]
     public void Treemap_is_shaped_like_other_category_charts()
     {
         var rows = Rows(("a", 5), ("b", 30), ("c", 10), ("d", 20));

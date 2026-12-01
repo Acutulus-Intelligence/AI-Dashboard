@@ -214,6 +214,33 @@ public sealed class SecurityHardeningRoutesTests
     }
 
     [Fact]
+    public async Task Creating_a_connection_honors_disabled_certificate_verification()
+    {
+        using var certificateFactory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) =>
+            {
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ExternalDb:VerifyServerCertificate"] = "false",
+                });
+            });
+        });
+
+        var client = certificateFactory.CreateClient(new() { AllowAutoRedirect = false });
+        var email = $"cert_{Guid.NewGuid():N}@example.com";
+        await client.RegisterAndLoginAsync(email);
+        await _factory.SeedActiveSubscriptionAsync(email);
+
+        var create = await client.PostAsJsonAsync("/api/connections", new CreateConnectionRequest(
+            "Self-signed SQL Server",
+            DbProvider.SqlServer,
+            "Server=8.8.8.8,1433;Database=app;User Id=sa;Password=secret;TrustServerCertificate=true"));
+
+        create.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
     public async Task Creating_a_connection_to_localhost_is_rejected_by_default()
     {
         using var secureFactory = _factory.WithWebHostBuilder(builder =>

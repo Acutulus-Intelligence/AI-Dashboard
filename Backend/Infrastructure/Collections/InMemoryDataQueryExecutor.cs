@@ -13,8 +13,6 @@ namespace Infrastructure.Collections;
 /// </summary>
 public class InMemoryDataQueryExecutor : IDataQueryExecutor
 {
-    public bool LastResultTruncated { get; private set; }
-
     private readonly ExternalDbSettings _settings;
 
     public InMemoryDataQueryExecutor(IOptions<ExternalDbSettings> settings)
@@ -22,15 +20,14 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
         _settings = settings.Value;
     }
 
-    public Task<List<Dictionary<string, object?>>> ExecuteAsync(
+    public Task<(List<Dictionary<string, object?>> Rows, bool Truncated)> ExecuteAsync(
         IReadOnlyList<string> columnNames,
         IReadOnlyList<string> columnTypes,
         IReadOnlyList<IReadOnlyList<string>> rows,
         DataQueryModel model,
         CancellationToken ct = default)
     {
-        LastResultTruncated = false;
-
+        var truncated = false;
         var typed = new List<Row>(rows.Count);
         foreach (var raw in rows)
         {
@@ -59,7 +56,7 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
         var results = limited.ToList();
         if (results.Count > _settings.QueryMaxRows)
         {
-            LastResultTruncated = true;
+            truncated = true;
             results = results.Take(_settings.QueryMaxRows).ToList();
         }
 
@@ -76,7 +73,7 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
                 throw new InvalidOperationException($"The result exceeded the maximum size of {_settings.QueryMaxBytes} bytes.");
         }
 
-        return Task.FromResult(results);
+        return Task.FromResult((results, truncated));
     }
 
     private List<Dictionary<string, object?>> ApplySort(
@@ -133,12 +130,6 @@ public class InMemoryDataQueryExecutor : IDataQueryExecutor
             {
                 var values = sourceValues.Select(r => r.Get(agg.Column)).ToList();
                 outValues[agg.Column] = Aggregate(agg.Function, values);
-            }
-
-            if (groups.Count >= _settings.QueryMaxRows)
-            {
-                LastResultTruncated = true;
-                break;
             }
 
             groups.Add(new Row(outValues));

@@ -293,6 +293,170 @@ public class ChartRefineMergerTests
     }
 
     [Fact]
+    public void Slim_style_preserves_existing_keyed_category_colours()
+    {
+        var style = new ChartStyleConfig
+        {
+            ColorsByKey = new Dictionary<string, string>
+            {
+                ["Qualified"] = "var(--chart-1)",
+                ["Proposal"] = "var(--chart-2)",
+            },
+        };
+
+        var slim = ChartRefineMerger.SlimStyleForAi(style, "funnel");
+
+        slim.Should().NotBeNull();
+        slim!.ColorsByKey.Should().HaveCount(2);
+        slim.ColorsByKey!["Qualified"].Should().Be("var(--chart-1)");
+    }
+
+    [Fact]
+    public void Take_ai_style_clamps_all_keyed_colours()
+    {
+        var style = new ChartStyleConfig
+        {
+            ColorsByKey = new Dictionary<string, string>
+            {
+                ["Qualified"] = "blue",
+                ["Proposal"] = "var(--chart-2)",
+                ["Lost"] = "chartreuse",
+            },
+        };
+
+        var result = ChartRefineMerger.TakeAiControlledStyleFields(style, "funnel", Allowlist);
+
+        result.Should().NotBeNull();
+        result!.ColorsByKey.Should().HaveCount(2);
+        result.ColorsByKey!["Qualified"].Should().Be("var(--chart-1)");
+        result.ColorsByKey["Proposal"].Should().Be("var(--chart-2)");
+        result.ColorsByKey.Should().NotContainKey("Lost");
+    }
+
+    [Fact]
+    public void Partial_category_colour_change_preserves_every_other_override()
+    {
+        var baseline = new ChartBaseline(
+            "Pipeline", "funnel", "stage", ["users"], "sum", null,
+            "SELECT stage, users FROM pipeline",
+            new ChartStyleConfig
+            {
+                ColorsByKey = new Dictionary<string, string>
+                {
+                    ["Visitors"] = "var(--chart-1)",
+                    ["Qualified"] = "var(--chart-2)",
+                    ["Proposal"] = "var(--chart-3)",
+                },
+            });
+        var ai = new AiChartConfig
+        {
+            ChartType = "funnel",
+            XAxis = "stage",
+            YAxis = ["users"],
+            SqlQuery = "SELECT stage, users FROM pipeline",
+            StyleConfig = new ChartStyleConfig
+            {
+                ColorsByKey = new Dictionary<string, string>
+                {
+                    ["Qualified"] = "var(--chart-3)",
+                    ["Proposal"] = "var(--chart-1)",
+                },
+            },
+        };
+
+        var result = ChartRefineMerger.Apply(
+            baseline, ai, "gör Qualified grön och Proposal blå", Allowlist);
+
+        result.StyleConfig!.ColorsByKey.Should().HaveCount(3);
+        result.StyleConfig.ColorsByKey!["Visitors"].Should().Be("var(--chart-1)");
+        result.StyleConfig.ColorsByKey["Qualified"].Should().Be("var(--chart-3)");
+        result.StyleConfig.ColorsByKey["Proposal"].Should().Be("var(--chart-1)");
+    }
+
+    [Fact]
+    public void Partial_positional_colours_preserve_keyed_overrides_and_other_slots()
+    {
+        var baseline = new ChartBaseline(
+            "Sales", "bar", "category", ["amount", "quantity"], "sum", null,
+            "SELECT category, amount, quantity FROM sales",
+            new ChartStyleConfig
+            {
+                Colors = ["var(--chart-1)", "var(--chart-2)"],
+                ColorsByKey = new Dictionary<string, string>
+                {
+                    ["Food"] = "var(--chart-3)",
+                },
+            });
+        var ai = new AiChartConfig
+        {
+            ChartType = "bar",
+            XAxis = "category",
+            YAxis = ["amount", "quantity"],
+            SqlQuery = "SELECT category, amount, quantity FROM sales",
+            StyleConfig = new ChartStyleConfig
+            {
+                Colors = ["var(--chart-3)"],
+            },
+        };
+
+        var result = ChartRefineMerger.Apply(baseline, ai, "make the first series green", Allowlist);
+
+        result.StyleConfig!.Colors.Should().Equal("var(--chart-3)", "var(--chart-2)");
+        result.StyleConfig.ColorsByKey!["Food"].Should().Be("var(--chart-3)");
+    }
+
+    [Fact]
+    public void Ai_palette_still_clears_explicit_colour_overrides()
+    {
+        var baseline = new ChartBaseline(
+            "Pipeline", "funnel", "stage", ["users"], "sum", null,
+            "SELECT stage, users FROM pipeline",
+            new ChartStyleConfig
+            {
+                ColorsByKey = new Dictionary<string, string>
+                {
+                    ["Qualified"] = "var(--chart-2)",
+                },
+            });
+        var ai = new AiChartConfig
+        {
+            ChartType = "funnel",
+            XAxis = "stage",
+            YAxis = ["users"],
+            SqlQuery = "SELECT stage, users FROM pipeline",
+            StyleConfig = new ChartStyleConfig { Palette = "cool" },
+        };
+
+        var result = ChartRefineMerger.Apply(baseline, ai, "use a cool palette", Allowlist);
+
+        result.StyleConfig!.Palette.Should().Be("cool");
+        result.StyleConfig.Colors.Should().BeNull();
+        result.StyleConfig.ColorsByKey.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("funnel", "series", 1, "category")]
+    [InlineData("pie", "series", 1, "category")]
+    [InlineData("bar", "series", 2, "series")]
+    [InlineData("bar", "category", 1, "category")]
+    public void Resolve_color_axis_matches_the_frontend_slots(
+        string chartType,
+        string colorBy,
+        int yAxisCount,
+        string expected)
+    {
+        var style = new ChartStyleConfig
+        {
+            Params = new Dictionary<string, JsonElement>
+            {
+                ["colorBy"] = JsonSerializer.SerializeToElement(colorBy),
+            },
+        };
+
+        ChartRefineMerger.ResolveColorAxis(chartType, style, yAxisCount).Should().Be(expected);
+    }
+
+    [Fact]
     public void Refine_uses_the_ai_data_model_when_it_returns_one()
     {
         var baselineModel = new DataQueryModel

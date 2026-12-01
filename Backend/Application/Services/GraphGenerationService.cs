@@ -93,6 +93,13 @@ public class GraphGenerationService : IGraphGenerationService
                 SeriesColourSlots = request.CurrentChart.YAxis
                     .Select((name, i) => $"{i}={name}")
                     .ToList(),
+                ColourAxis = ChartRefineMerger.ResolveColorAxis(
+                    request.CurrentChart.ChartType,
+                    request.CurrentChart.StyleConfig,
+                    request.CurrentChart.YAxis.Count),
+                ExistingColourKeys = request.CurrentChart.StyleConfig?.ColorsByKey?.Keys
+                    .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+                    .ToList() ?? [],
                 request.CurrentChart.Aggregation,
                 request.CurrentChart.GroupBy,
                 request.CurrentChart.SqlQuery,
@@ -163,7 +170,7 @@ public class GraphGenerationService : IGraphGenerationService
 
         // Axes are validated against the schema above; now reconcile them with
         // the columns the query actually returned, then apply readability lint.
-        if (_queryExecutor.LastResultTruncated)
+        if (result.Truncated)
             notes.Add("The query result was truncated at the configured row limit.");
         ChartResultNormalizer.Normalize(result.Config, result.Rows, notes);
         var allowTypeChange = request.CurrentChart is null
@@ -193,7 +200,11 @@ public class GraphGenerationService : IGraphGenerationService
             result.Config.SqlQuery,
             shapedRows,
             result.Config.StyleConfig,
-            AiDebug: BuildDebug(result.AiResult, result.Config, notes)
+            AiDebug: BuildDebug(result.AiResult, result.Config, notes),
+            Warnings: result.Truncated
+                ? ["The query result was truncated at the configured row limit."]
+                : null,
+            Truncated: result.Truncated
         );
     }
 
@@ -251,6 +262,8 @@ public class GraphGenerationService : IGraphGenerationService
             notes,
             ct);
 
+        if (result.Truncated)
+            notes.Add("The query result was truncated at the configured row limit.");
         ChartResultNormalizer.Normalize(result.Config, result.Rows, notes);
         ChartLint.Apply(result.Config, result.Rows, allowTypeChange: false, notes);
         var shapedRows = ChartResultShaper.Shape(result.Config, result.Rows, notes);
@@ -276,7 +289,11 @@ public class GraphGenerationService : IGraphGenerationService
             result.Config.SqlQuery,
             shapedRows,
             result.Config.StyleConfig,
-            AiDebug: BuildDebug(result.AiResult, result.Config, notes)
+            AiDebug: BuildDebug(result.AiResult, result.Config, notes),
+            Warnings: result.Truncated
+                ? ["The query result was truncated at the configured row limit."]
+                : null,
+            Truncated: result.Truncated
         );
     }
 
@@ -287,15 +304,17 @@ public class GraphGenerationService : IGraphGenerationService
         IReadOnlyList<string>? allowedColors,
         List<string>? notes)
     {
-        var seriesKeys = baseline?.YAxis is { Count: > 0 } baselineY
-            ? (IReadOnlyList<string>)baselineY
-            : config.YAxis;
         if (config.NamedColorMap is { Count: > 0 })
         {
+            // Compatibility path for callers that still populate NamedColorMap.
+            // Keys stay intact because they may name categories, not yAxis series.
             config.StyleConfig ??= new ChartStyleConfig();
-            config.StyleConfig.Colors = ChartRefineMerger.ExpandNamedColorMap(config.NamedColorMap, seriesKeys);
+            config.StyleConfig.Colors = null;
+            config.StyleConfig.ColorsByKey = new Dictionary<string, string>(
+                config.NamedColorMap,
+                StringComparer.OrdinalIgnoreCase);
             config.StyleConfig.Palette = null;
-            notes?.Add("Expanded named styleConfig.colors onto yAxis/series order.");
+            notes?.Add("Preserved named styleConfig.colors by category/series key.");
         }
 
         var styleHint = GeneratedChartGrounding.ValidateStyle(config, allowedColors);
@@ -431,7 +450,7 @@ public class GraphGenerationService : IGraphGenerationService
         return connection.DbProvider;
     }
 
-    private async Task<(AiChartConfig Config, AiChartResult AiResult, List<Dictionary<string, object?>> Rows)> ExecuteWithSchemaRepairAsync(
+    private async Task<(AiChartConfig Config, AiChartResult AiResult, List<Dictionary<string, object?>> Rows, bool Truncated)> ExecuteWithSchemaRepairAsync(
         Guid connectionId,
         Guid userId,
         string schemaJson,
@@ -449,8 +468,8 @@ public class GraphGenerationService : IGraphGenerationService
     {
         try
         {
-            var rows = await _queryExecutor.ExecuteAsync(connectionId, userId, config.SqlQuery, ct);
-            return (config, aiResult, rows);
+            var (rows, truncated) = await _queryExecutor.ExecuteAsync(connectionId, userId, config.SqlQuery, ct);
+            return (config, aiResult, rows, truncated);
         }
         catch (Exception ex) when (ex is not OperationCanceledException
                                    && AiGenerationRetry.IsLikelySchemaError(ex.Message))
@@ -474,8 +493,8 @@ public class GraphGenerationService : IGraphGenerationService
                     $"Original execution error: {ex.Message}. SQL: {Truncate(config.SqlQuery, 400)}");
             }
 
-            var rows = await _queryExecutor.ExecuteAsync(connectionId, userId, accepted.SqlQuery, ct);
-            return (accepted, repaired, rows);
+            var (rows, truncated) = await _queryExecutor.ExecuteAsync(connectionId, userId, accepted.SqlQuery, ct);
+            return (accepted, repaired, rows, truncated);
         }
     }
 }

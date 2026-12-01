@@ -28,6 +28,16 @@ public sealed class SqlRedactorTests
         redacted.Should().Contain("SELECT * FROM orders");
     }
 
+    [Theory]
+    [InlineData("SELECT '\\' AS a, 'secret' AS b")]
+    [InlineData("SELECT 'It\\'s secret' AS note")]
+    public void Never_exposes_literals_under_ambiguous_backslash_interpretations(string sql)
+    {
+        var redacted = SqlRedactor.Redact(sql);
+
+        redacted.Should().NotContain("secret");
+    }
+
     [Fact]
     public void Keeps_statement_shape_for_debugging()
     {

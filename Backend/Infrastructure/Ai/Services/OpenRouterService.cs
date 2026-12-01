@@ -368,10 +368,12 @@ public class OpenRouterService : IAiService
             }
             else if (colors.ValueKind == JsonValueKind.Object)
             {
+                // Keys are category names for category-coloured charts and series
+                // names for series-coloured charts. Preserve them instead of
+                // expanding against yAxis, which would discard category colours.
                 var map = ParseColorObject(colors);
-                config.NamedColorMap = map;
-                // Expanded in GraphGenerationService once yAxis (possibly from baseline) is known.
                 style.Colors = null;
+                style.ColorsByKey = map;
                 if (map is { Count: > 0 })
                     style.Palette = null;
             }

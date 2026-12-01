@@ -6,8 +6,8 @@ namespace Application.Services;
 
 /// <summary>
 /// Applies the user's <c>topN</c> presentation setting after the query has run:
-/// keeps the N largest categories and groups the rest into a single "Other"
-/// row. The tail uses the chart's aggregation (sum/avg/min/max) instead of
+/// keeps the N largest categories and groups the rest into "Other" rows (one
+/// per series for grouped charts). The tail uses the chart's aggregation instead of
 /// blindly summing, and an existing "Other" category is folded into the tail so
 /// labels stay unique. Sorting matches the renderer (total across all measures).
 ///
@@ -57,6 +57,13 @@ public static class ChartResultShaper
             return Copy(rows);
         }
 
+        if (!string.IsNullOrWhiteSpace(config.GroupBy)
+            && !string.Equals(config.GroupBy, xAxis, StringComparison.OrdinalIgnoreCase)
+            && rows[0].ContainsKey(config.GroupBy))
+        {
+            return ShapeGrouped(config, rows, topN, measureAxes, aggregation, notes);
+        }
+
         var ordered = rows
             .Select((row, index) => (
                 Row: row,
@@ -102,6 +109,82 @@ public static class ChartResultShaper
 
         return kept;
     }
+
+    private static List<Dictionary<string, object?>> ShapeGrouped(
+        AiChartConfig config,
+        IReadOnlyList<Dictionary<string, object?>> rows,
+        int topN,
+        IReadOnlyList<string> measureAxes,
+        string aggregation,
+        List<string>? notes)
+    {
+        var xAxis = config.XAxis;
+        var groupBy = config.GroupBy!;
+        var indexedRows = rows
+            .Select((row, index) => (
+                Row: row,
+                Index: index,
+                Category: ValueKey(row.GetValueOrDefault(xAxis)),
+                Group: ValueKey(row.GetValueOrDefault(groupBy)),
+                IsOther: string.Equals(
+                    row.GetValueOrDefault(xAxis)?.ToString(), OtherLabel, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        var categories = indexedRows
+            .Where(item => !item.IsOther)
+            .GroupBy(item => item.Category, StringComparer.Ordinal)
+            .Select(group => (
+                Category: group.Key,
+                Score: group.Sum(item => RowScore(item.Row, measureAxes)),
+                Index: group.Min(item => item.Index),
+                Rows: group.OrderBy(item => item.Index).ToList()))
+            .OrderByDescending(category => category.Score)
+            .ThenBy(category => category.Index)
+            .ToList();
+
+        var hasExistingOther = indexedRows.Any(item => item.IsOther);
+        if (categories.Count <= topN && !hasExistingOther) return Copy(rows);
+
+        var selected = categories.Take(topN).ToList();
+        var keptCategories = selected
+            .Select(category => category.Category)
+            .ToHashSet(StringComparer.Ordinal);
+        var kept = selected
+            .SelectMany(category => category.Rows)
+            .Select(item => item.Row)
+            .ToList();
+        var tail = indexedRows
+            .Where(item => item.IsOther || !keptCategories.Contains(item.Category))
+            .ToList();
+
+        foreach (var series in tail.GroupBy(item => item.Group, StringComparer.Ordinal))
+        {
+            var seriesRows = series.Select(item => item.Row).ToList();
+            var other = new Dictionary<string, object?>();
+            foreach (var row in rows)
+            {
+                foreach (var key in row.Keys)
+                    other.TryAdd(key, null);
+            }
+
+            foreach (var axis in config.YAxis)
+            {
+                if (!other.ContainsKey(axis)) continue;
+                other[axis] = Aggregate(seriesRows, axis, aggregation);
+            }
+
+            other[xAxis] = OtherLabel;
+            other[groupBy] = series.First().Row.GetValueOrDefault(groupBy);
+            kept.Add(other);
+        }
+
+        notes?.Add(
+            $"Kept the top {selected.Count} categories and grouped {tail.Count} rows into '{OtherLabel}' using {aggregation}.");
+
+        return kept;
+    }
+
+    private static string ValueKey(object? value) => value?.ToString() ?? string.Empty;
 
     private static double RowScore(
         Dictionary<string, object?> row,

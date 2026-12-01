@@ -21,6 +21,43 @@ public static class SqlMasking
         if (string.IsNullOrEmpty(sql))
             return string.Empty;
 
+        if (provider is not null)
+        {
+            return MaskLiteralsAndCommentsCore(
+                sql,
+                provider,
+                maskAllLineComments,
+                forceBackslashEscapes: null);
+        }
+
+        // Without a provider, a backslash before a quote has two possible lexical
+        // interpretations. Validation must expose text that is executable in either
+        // interpretation, while log redaction must hide text that is sensitive in
+        // either interpretation.
+        var withBackslashEscapes = MaskLiteralsAndCommentsCore(
+            sql,
+            provider: null,
+            maskAllLineComments,
+            forceBackslashEscapes: true);
+        var withoutBackslashEscapes = MaskLiteralsAndCommentsCore(
+            sql,
+            provider: null,
+            maskAllLineComments,
+            forceBackslashEscapes: false);
+
+        return CombineAmbiguousMasks(
+            sql,
+            withBackslashEscapes,
+            withoutBackslashEscapes,
+            forRedaction: maskAllLineComments);
+    }
+
+    private static string MaskLiteralsAndCommentsCore(
+        string sql,
+        DbProvider? provider,
+        bool maskAllLineComments,
+        bool? forceBackslashEscapes)
+    {
         var buffer = new char[sql.Length];
         var i = 0;
 
@@ -79,13 +116,19 @@ public static class SqlMasking
                 continue;
             }
 
-            // Single-quoted string with '' and backslash escapes.
+            // Ordinary PostgreSQL strings (standard_conforming_strings=on), SQL
+            // Server strings and SQLite strings do not use backslash escapes.
+            // MySQL strings and PostgreSQL E'...' strings do.
             if (c == '\'')
             {
+                var useBackslashEscapes = forceBackslashEscapes ??
+                    (provider is DbProvider.MySql
+                        || (provider is DbProvider.PostgreSql && IsPostgresEscapeString(sql, i)));
+
                 buffer[i++] = ' ';
                 while (i < sql.Length)
                 {
-                    if (sql[i] == '\\' && i + 1 < sql.Length)
+                    if (useBackslashEscapes && sql[i] == '\\' && i + 1 < sql.Length)
                     {
                         buffer[i++] = ' ';
                         buffer[i++] = ' ';
@@ -150,6 +193,39 @@ public static class SqlMasking
 
         return new string(buffer);
     }
+
+    private static string CombineAmbiguousMasks(
+        string sql,
+        string withBackslashEscapes,
+        string withoutBackslashEscapes,
+        bool forRedaction)
+    {
+        var buffer = new char[sql.Length];
+
+        for (var i = 0; i < buffer.Length; i++)
+        {
+            var visibleWithBackslashEscapes = withBackslashEscapes[i] == sql[i];
+            var visibleWithoutBackslashEscapes = withoutBackslashEscapes[i] == sql[i];
+            var keepCharacter = forRedaction
+                ? visibleWithBackslashEscapes && visibleWithoutBackslashEscapes
+                : visibleWithBackslashEscapes || visibleWithoutBackslashEscapes;
+
+            buffer[i] = keepCharacter ? sql[i] : ' ';
+        }
+
+        return new string(buffer);
+    }
+
+    private static bool IsPostgresEscapeString(string sql, int quoteIndex)
+    {
+        if (quoteIndex == 0 || sql[quoteIndex - 1] is not ('e' or 'E'))
+            return false;
+
+        return quoteIndex == 1 || !IsIdentifierCharacter(sql[quoteIndex - 2]);
+    }
+
+    private static bool IsIdentifierCharacter(char c) =>
+        char.IsLetterOrDigit(c) || c is '_' or '$';
 
     private static void MaskDelimited(string sql, char[] buffer, ref int i, char close)
     {

@@ -66,6 +66,7 @@ public static class ChartGenerationSchema
                 "SELECT aliases are allowed; every source column must be in allowedColumnNames.",
                 "If the request cannot be answered from listed columns, use the closest listed columns — never fabricate a name.",
                 "styleConfig.colors values must be copied exactly from allowedColors (or omitted).",
+                "styleConfig.colors may be a partial object keyed by category/stage names for category-coloured charts or yAxis names for series-coloured charts.",
                 "styleConfig.palette must be one of allowedPalettes.",
                 "styleConfig.variant must be a catalog variant of the chosen chartType.",
                 "Do not set styleConfig.params except showLegend and showLabels (booleans); never set customColors.",

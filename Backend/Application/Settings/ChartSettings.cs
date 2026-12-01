@@ -14,4 +14,10 @@ public class ChartSettings
     /// charts, not author SQL.
     /// </summary>
     public bool RequireManageForSharedConnectionSql { get; set; }
+
+    /// <summary>Maximum concurrent external/dataset queries per user.</summary>
+    public int QueryConcurrencyPerUser { get; set; } = 8;
+
+    /// <summary>Maximum time a query waits for a per-user execution slot.</summary>
+    public int QueryQueueTimeoutSeconds { get; set; } = 5;
 }

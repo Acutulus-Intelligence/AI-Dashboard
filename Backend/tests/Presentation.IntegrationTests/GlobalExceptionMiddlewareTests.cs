@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Application.Common.Exceptions;
 using Application.Common.Mapping;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -52,6 +53,15 @@ public sealed class GlobalExceptionMiddlewareTests
 
         new ExceptionMapper().Map(exception).StatusCode
             .Should().Be(StatusCodes.Status500InternalServerError);
+    }
+
+    [Fact]
+    public void Query_capacity_timeout_maps_to_service_unavailable()
+    {
+        var mapped = new ExceptionMapper().Map(new QueryCapacityExceededException("Busy"));
+
+        mapped.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        mapped.ErrorCode.Should().Be("query_capacity_exceeded");
     }
 
     private static DbUpdateException DbUpdateError(string sqlState)

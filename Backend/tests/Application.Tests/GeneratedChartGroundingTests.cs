@@ -140,6 +140,28 @@ public class GeneratedChartGroundingTests
     }
 
     [Fact]
+    public void ValidateStyle_checks_keyed_category_colours_against_allowlist()
+    {
+        var config = new AiChartConfig
+        {
+            ChartType = "funnel",
+            StyleConfig = new ChartStyleConfig
+            {
+                ColorsByKey = new Dictionary<string, string>
+                {
+                    ["Qualified"] = "var(--chart-1)",
+                    ["Proposal"] = "#ff00aa",
+                },
+            },
+        };
+
+        var error = GeneratedChartGrounding.ValidateStyle(config, Allowlist);
+
+        error.Should().Contain("colorsByKey");
+        error.Should().Contain("#ff00aa");
+    }
+
+    [Fact]
     public void ValidateStyle_rejects_unknown_map_variant()
     {
         var config = new AiChartConfig

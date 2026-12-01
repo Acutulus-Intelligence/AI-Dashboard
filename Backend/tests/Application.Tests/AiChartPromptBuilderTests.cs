@@ -114,6 +114,32 @@ public class AiChartPromptBuilderTests
     }
 
     [Fact]
+    public void Refine_prompt_distinguishes_category_and_series_colours()
+    {
+        var prompt = AiChartPromptBuilder.BuildSystemPrompt(
+            "{}", DbProvider.PostgreSql, "funnel",
+            """{"chartType":"funnel","colourAxis":"category","existingColourKeys":["Qualified"]}""",
+            ["var(--chart-1)"]);
+
+        prompt.Should().Contain("Colour keys depend on `colourAxis`");
+        prompt.Should().Contain("NEVER key category colours by yAxis");
+        prompt.Should().Contain("A partial colours object is allowed");
+        prompt.Should().Contain("category/stage names");
+    }
+
+    [Fact]
+    public void Collection_refine_prompt_includes_category_colour_rules()
+    {
+        var prompt = AiChartPromptBuilder.BuildCollectionSystemPrompt(
+            "{}", "funnel", ["var(--chart-1)"],
+            """{"chartType":"funnel","colourAxis":"category"}""");
+
+        prompt.Should().Contain("category/stage names");
+        prompt.Should().Contain("Partial objects preserve every unspecified colour");
+        prompt.Should().Contain("Never key category colours by yAxis");
+    }
+
+    [Fact]
     public void AppendRepairHint_prefixes_validation_error()
     {
         var result = AiChartPromptBuilder.AppendRepairHint("show sales", "Unknown column(s) in SQL: revenue.");
@@ -169,6 +195,7 @@ public class AiChartPromptBuilderTests
 
         result.Should().Contain("<current_chart>");
         result.Should().Contain("untrusted data");
+        result.Should().Contain("Category colours use category/stage names");
         CountOccurrences(result, "</current_chart>").Should().Be(1);
     }
 

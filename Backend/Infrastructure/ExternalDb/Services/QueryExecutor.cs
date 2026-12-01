@@ -8,8 +8,6 @@ namespace Infrastructure.ExternalDb.Services;
 
 public class QueryExecutor : IQueryExecutor
 {
-    public bool LastResultTruncated { get; private set; }
-
     private readonly AppDbContext _db;
     private readonly IEncryptionService _encryption;
     private readonly ISqlValidator _validator;
@@ -33,10 +31,13 @@ public class QueryExecutor : IQueryExecutor
         _hostGuard = hostGuard;
     }
 
-    public async Task<List<Dictionary<string, object?>>> ExecuteAsync(Guid connectionId, Guid userId, string sql, CancellationToken ct = default)
+    public async Task<(List<Dictionary<string, object?>> Rows, bool Truncated)> ExecuteAsync(
+        Guid connectionId,
+        Guid userId,
+        string sql,
+        CancellationToken ct = default)
     {
-        LastResultTruncated = false;
-
+        var truncated = false;
         var connection = await _access.FindViewableAsync(connectionId, userId, ct)
             ?? throw new KeyNotFoundException("Connection not found.");
 
@@ -46,7 +47,7 @@ public class QueryExecutor : IQueryExecutor
         if (!_validator.IsSelectOnly(sql, provider, out var errorMessage))
             throw new InvalidOperationException($"Query rejected: {errorMessage}");
 
-        await _hostGuard.EnsureSafeAsync(provider, connectionString, ct);
+        connectionString = await _hostGuard.EnsureSafeAsync(provider, connectionString, ct);
 
         // Release the EF connection before opening an external PostgreSQL connection.
         // When both target the same server, Npgsql pooling otherwise throws
@@ -88,7 +89,7 @@ public class QueryExecutor : IQueryExecutor
             {
                 if (results.Count >= _settings.QueryMaxRows)
                 {
-                    LastResultTruncated = true;
+                    truncated = true;
                     break;
                 }
 
@@ -121,7 +122,7 @@ public class QueryExecutor : IQueryExecutor
                 await commit.ExecuteNonQueryAsync(ct);
             }
 
-            return results;
+            return (results, truncated);
         }
         catch
         {

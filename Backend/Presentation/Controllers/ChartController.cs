@@ -1,4 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Application.DTos.Request;
+using Application.DTos.Response;
 using Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -95,9 +99,10 @@ public class ChartController : ControllerBase
         var userId = GetUserId();
         var result = await _chartService.ExecuteChartAsync(id, userId, forceRefresh, ct);
 
+        Response.Headers.CacheControl = "private, no-cache";
         if (result.DataUpdatedAt is { } updatedAt)
         {
-            var etag = $"\"{updatedAt.UtcTicks}\"";
+            var etag = CreateETag(result, updatedAt);
             Response.Headers.ETag = etag;
 
             var ifNoneMatch = Request.Headers.IfNoneMatch.ToString();
@@ -110,6 +115,27 @@ public class ChartController : ControllerBase
         }
 
         return Ok(result);
+    }
+
+    private static string CreateETag(ChartConfigResponse result, DateTimeOffset updatedAt)
+    {
+        // DataUpdatedAt versions the cached rows. The response also depends on
+        // presentation and shaping configuration, which can change without
+        // rerunning SQL, so both parts must participate in the validator.
+        var configuration = JsonSerializer.Serialize(new
+        {
+            result.ChartType,
+            result.Title,
+            result.XAxis,
+            result.YAxis,
+            result.Aggregation,
+            result.GroupBy,
+            result.SqlQuery,
+            result.StyleConfig,
+            result.DataModel,
+        });
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{updatedAt.UtcTicks}:{configuration}"));
+        return $"\"{Convert.ToHexString(hash).ToLowerInvariant()}\"";
     }
 
     private Guid GetUserId()

@@ -44,7 +44,7 @@ public class ChartRecommendationService : IChartRecommendationService
         if (!await _connectionAccess.CanViewAsync(connectionId, userId, ct))
             throw new UnauthorizedAccessException("Connection is not accessible to you.");
 
-        var cacheKey = $"table:{userId:N}:{connectionId:N}:{tableName.Trim().ToLowerInvariant()}";
+        var cacheKey = $"table:{userId:N}:{connectionId:N}:{tableName.Trim()}";
         var cached = TryGet(cacheKey);
         if (cached is not null) return cached;
 

@@ -109,6 +109,12 @@ namespace Application.Common.Mapping
                 ErrorCode = "email_delivery_failed"
             }},
 
+            { typeof(QueryCapacityExceededException), new ExceptionMapResult {
+                StatusCode = (int)HttpStatusCode.ServiceUnavailable,
+                Title = "Query Capacity Exceeded",
+                ErrorCode = "query_capacity_exceeded"
+            }},
+
             { typeof(SubscriptionRequiredException), new ExceptionMapResult {
                 StatusCode = (int)HttpStatusCode.Forbidden,
                 Title = "Subscription Required",

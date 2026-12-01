@@ -26,6 +26,7 @@ public class ChartService : IChartService
     private readonly ICollectionAccessService _collectionAccess;
     private readonly IChartResultCache _chartCache;
     private readonly IKeyedAsyncLock _executionLock;
+    private readonly IKeyedAsyncSemaphore _queryConcurrency;
     private readonly ChartCacheSettings _cacheSettings;
     private readonly ChartSettings _chartSettings;
     private readonly ILogger<ChartService> _logger;
@@ -41,6 +42,7 @@ public class ChartService : IChartService
         ICollectionAccessService collectionAccess,
         IChartResultCache chartCache,
         IKeyedAsyncLock executionLock,
+        IKeyedAsyncSemaphore queryConcurrency,
         IOptions<ChartCacheSettings> cacheSettings,
         IOptions<ChartSettings> chartSettings,
         ILogger<ChartService> logger)
@@ -55,6 +57,7 @@ public class ChartService : IChartService
         _collectionAccess = collectionAccess;
         _chartCache = chartCache;
         _executionLock = executionLock;
+        _queryConcurrency = queryConcurrency;
         _cacheSettings = cacheSettings.Value;
         _chartSettings = chartSettings.Value;
         _logger = logger;
@@ -423,12 +426,22 @@ public class ChartService : IChartService
         }
 
         List<Dictionary<string, object?>> result;
-        var truncated = false;
+        bool truncated;
 
-        // A dashboard refresh fans out one request per chart. Bound the total
-        // concurrent queries so a large dashboard cannot exhaust the external
-        // database's connection pool.
-        await QueryConcurrency.WaitAsync(ct);
+        // Isolate dashboard fan-out per user so one tenant cannot occupy every
+        // query slot in the process. Waiting is bounded independently of the
+        // external database's command timeout.
+        var querySlot = await _queryConcurrency.TryAcquireAsync(
+            $"query:{userId:N}",
+            Math.Max(1, _chartSettings.QueryConcurrencyPerUser),
+            TimeSpan.FromSeconds(Math.Max(1, _chartSettings.QueryQueueTimeoutSeconds)),
+            ct);
+        if (querySlot is null)
+        {
+            throw new QueryCapacityExceededException(
+                "Too many chart queries are already running. Try again shortly.");
+        }
+
         try
         {
             if (dataset is not null)
@@ -439,27 +452,24 @@ public class ChartService : IChartService
 
                 if (chart.DataModel is not null)
                 {
-                    result = await _dataQueryExecutor.ExecuteAsync(
+                    (result, truncated) = await _dataQueryExecutor.ExecuteAsync(
                         columnNames, columnTypes, rows, chart.DataModel, ct);
-                    truncated = _dataQueryExecutor.LastResultTruncated;
                 }
                 else
                 {
-                    result = await _datasetQueryExecutor.ExecuteAsync(
+                    (result, truncated) = await _datasetQueryExecutor.ExecuteAsync(
                         columnNames, columnTypes, rows, dataset.TableName, chart.SqlQuery, ct);
-                    truncated = _datasetQueryExecutor.LastResultTruncated;
                 }
             }
             else
             {
-                result = await _queryExecutor.ExecuteAsync(
+                (result, truncated) = await _queryExecutor.ExecuteAsync(
                     chart.ConnectionId!.Value, userId, chart.SqlQuery, ct);
-                truncated = _queryExecutor.LastResultTruncated;
             }
         }
         finally
         {
-            QueryConcurrency.Release();
+            querySlot.Dispose();
         }
 
         var dataUpdatedAt = DateTimeOffset.UtcNow;
@@ -528,7 +538,6 @@ public class ChartService : IChartService
             : null;
     }
 
-    private static readonly SemaphoreSlim QueryConcurrency = new(8, 8);
 
     private async Task<CachedChartResult?> TryGetCachedAsync(
         SavedChart chart,

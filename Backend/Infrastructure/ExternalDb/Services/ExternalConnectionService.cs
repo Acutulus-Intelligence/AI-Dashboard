@@ -70,7 +70,8 @@ public class ExternalConnectionService : IExternalConnectionService
                 request.DbProvider,
                 _settings.RequireTls,
                 out var normalizedConnectionString,
-                out var connectionSecurityError))
+                out var connectionSecurityError,
+                _settings.VerifyServerCertificate))
         {
             throw new ArgumentException(connectionSecurityError);
         }
@@ -438,9 +439,9 @@ public class ExternalConnectionService : IExternalConnectionService
 
         try
         {
-            await _hostGuard.EnsureSafeAsync(connection.DbProvider, decrypted, ct);
+            var normalized = await _hostGuard.EnsureSafeAsync(connection.DbProvider, decrypted, ct);
 
-            using var conn = CreateDbConnection(connection.DbProvider, decrypted);
+            using var conn = CreateDbConnection(connection.DbProvider, normalized);
             await conn.OpenAsync(ct);
             connection.IsVerified = true;
             await _db.SaveChangesAsync(ct);

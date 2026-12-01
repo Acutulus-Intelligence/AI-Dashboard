@@ -13,8 +13,6 @@ namespace Infrastructure.Datasets;
 /// </summary>
 public class SqliteDatasetExecutor : IDatasetQueryExecutor
 {
-    public bool LastResultTruncated { get; private set; }
-
     private readonly ExternalDbSettings _settings;
 
     public SqliteDatasetExecutor(IOptions<ExternalDbSettings> settings)
@@ -22,7 +20,7 @@ public class SqliteDatasetExecutor : IDatasetQueryExecutor
         _settings = settings.Value;
     }
 
-    public async Task<List<Dictionary<string, object?>>> ExecuteAsync(
+    public async Task<(List<Dictionary<string, object?>> Rows, bool Truncated)> ExecuteAsync(
         IReadOnlyList<string> columnNames,
         IReadOnlyList<string> columnTypes,
         IReadOnlyList<IReadOnlyList<string>> rows,
@@ -33,8 +31,7 @@ public class SqliteDatasetExecutor : IDatasetQueryExecutor
         if (!SqliteSelectGuard.IsSelectOnly(sql, out var selectError))
             throw new InvalidOperationException($"Query rejected: {selectError}");
 
-        LastResultTruncated = false;
-
+        var truncated = false;
         await using var conn = new SqliteConnection("Data Source=:memory:");
         await conn.OpenAsync(ct);
 
@@ -60,7 +57,7 @@ public class SqliteDatasetExecutor : IDatasetQueryExecutor
             {
                 if (results.Count >= _settings.QueryMaxRows)
                 {
-                    LastResultTruncated = true;
+                    truncated = true;
                     break;
                 }
 
@@ -85,7 +82,7 @@ public class SqliteDatasetExecutor : IDatasetQueryExecutor
                 $"Query timed out after {_settings.QueryTimeoutSeconds} seconds.");
         }
 
-        return results;
+        return (results, truncated);
     }
 
     private static async Task LoadTableAsync(
