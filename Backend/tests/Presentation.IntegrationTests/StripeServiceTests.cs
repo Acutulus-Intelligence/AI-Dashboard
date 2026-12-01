@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using FluentAssertions;
 using Infrastructure.Payment;
@@ -89,6 +90,84 @@ public sealed class StripeServiceTests
         snapshot!.Status.Should().Be("active");
         snapshot.CancelAtPeriodEnd.Should().BeTrue();
         snapshot.CurrentPeriodEnd.Should().Be(DateTimeOffset.FromUnixTimeSeconds(1893456000).UtcDateTime);
+    }
+
+    [Fact]
+    public async Task Invoice_paid_reads_service_period_from_line_items_not_invoice_period_end()
+    {
+        var service = CreateService(HttpStatusCode.OK, "{}");
+
+        var now = DateTimeOffset.UtcNow;
+        var invoicePeriodEnd = now.AddDays(-30).ToUnixTimeSeconds();
+        var servicePeriodEnd = now.AddDays(30).ToUnixTimeSeconds();
+
+        var body = $$"""
+            {
+              "id": "evt_invoice_period_test",
+              "object": "event",
+              "api_version": "{{StripeConfiguration.ApiVersion}}",
+              "created": {{now.ToUnixTimeSeconds()}},
+              "type": "invoice.paid",
+              "data": {
+                "object": {
+                  "id": "in_test",
+                  "object": "invoice",
+                  "customer": "cus_test",
+                  "amount_paid": 1500,
+                  "billing_reason": "subscription_cycle",
+                  "period_start": {{invoicePeriodEnd}},
+                  "period_end": {{invoicePeriodEnd}},
+                  "parent": {
+                    "type": "subscription_details",
+                    "subscription_details": {
+                      "subscription": "sub_test"
+                    }
+                  },
+                  "lines": {
+                    "object": "list",
+                    "has_more": false,
+                    "url": "/v1/invoices/in_test/lines",
+                    "data": [
+                      {
+                        "id": "il_test",
+                        "object": "line_item",
+                        "amount": 1500,
+                        "parent": {
+                          "type": "subscription_item_details",
+                          "subscription_item_details": {
+                            "subscription_item": "si_test"
+                          }
+                        },
+                        "period": {
+                          "start": {{invoicePeriodEnd}},
+                          "end": {{servicePeriodEnd}}
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            """;
+
+        var (signedBody, signature) = SignWebhook(body, "whsec_fake");
+
+        var evt = await service.HandleWebhookAsync(signedBody, signature);
+
+        evt.CurrentPeriodEnd.Should().Be(
+            DateTimeOffset.FromUnixTimeSeconds(servicePeriodEnd).UtcDateTime);
+    }
+
+    private static (string Body, string Signature) SignWebhook(string body, string secret)
+    {
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var payload = $"{timestamp}.{body}";
+
+        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
+        var signature = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes(payload)))
+            .ToLowerInvariant();
+
+        return (body, $"t={timestamp},v1={signature}");
     }
 
     private static StripeService CreateService(HttpStatusCode statusCode, string body)

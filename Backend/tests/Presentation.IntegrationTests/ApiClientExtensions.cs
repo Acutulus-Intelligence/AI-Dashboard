@@ -414,6 +414,17 @@ public static class ApiClientExtensions
         return (subscription.Status, subscription.TrialEndDate);
     }
 
+    public static async Task<DateTime?> GetUserFingerprintTrialEndAsync(
+        this ApiFactory factory, Guid userId)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.CardFingerprints
+            .Where(f => f.UserId == userId)
+            .Select(f => f.TrialEndDate)
+            .FirstOrDefaultAsync();
+    }
+
     public static async Task<(Domain.Enums.SubscriptionStatus Status, DateTime? EndDate, bool CancelAtPeriodEnd)> GetUserSubscriptionDetailsAsync(
         this ApiFactory factory, Guid userId)
     {
@@ -429,6 +440,16 @@ public static class ApiClientExtensions
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var subscription = await db.CompanySubscriptions.FirstAsync(s => s.CompanyId == companyId);
         subscription.EndDate = endDate;
+        await db.SaveChangesAsync();
+    }
+
+    public static async Task SetCompanySubscriptionStatusAsync(
+        this ApiFactory factory, Guid companyId, Domain.Enums.SubscriptionStatus status)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var subscription = await db.CompanySubscriptions.FirstAsync(s => s.CompanyId == companyId);
+        subscription.Status = status;
         await db.SaveChangesAsync();
     }
 

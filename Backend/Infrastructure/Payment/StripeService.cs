@@ -48,6 +48,27 @@ public class StripeService : IPaymentService
     }
 
     /// <summary>
+    /// The invoice's own <c>period_end</c> is the window in which invoice items can be
+    /// associated and looks back one period for subscription invoices. The line item period is
+    /// the service period that was actually paid, so prefer the latest line item period.
+    /// </summary>
+    private static DateTime? GetInvoiceServicePeriodEnd(Invoice invoice)
+    {
+        var linePeriodEnds = invoice.Lines?.Data?
+            .Select(line => line.Period?.End)
+            .Where(end => end is not null)
+            .Select(end => NormalizeUnixDate(end!.Value))
+            .Where(end => end is not null)
+            .Select(end => end!.Value)
+            .ToList();
+
+        if (linePeriodEnds is { Count: > 0 })
+            return linePeriodEnds.Max();
+
+        return NormalizeUnixDate(invoice.PeriodEnd);
+    }
+
+    /// <summary>
     /// Missing Stripe timestamps deserialize to the Unix epoch. Treat those as "unknown" so a
     /// missing period never overwrites a real local date with 1970.
     /// </summary>
@@ -239,6 +260,7 @@ public class StripeService : IPaymentService
                 if (invoice is null)
                     break;
 
+                var periodInvoice = invoice;
                 var subscriptionId = invoice.Parent?.SubscriptionDetails?.SubscriptionId;
 
                 // Older webhook endpoint API versions deliver the subscription on the
@@ -251,6 +273,7 @@ public class StripeService : IPaymentService
                         var refreshed = await new InvoiceService(StripeClient)
                             .GetAsync(invoice.Id, cancellationToken: default);
                         subscriptionId = refreshed.Parent?.SubscriptionDetails?.SubscriptionId;
+                        periodInvoice = refreshed;
                     }
                     catch (StripeException)
                     {
@@ -263,7 +286,7 @@ public class StripeService : IPaymentService
                     new Dictionary<string, string>(),
                     subscriptionId,
                     invoice.CustomerId,
-                    CurrentPeriodEnd: NormalizeUnixDate(invoice.PeriodEnd),
+                    CurrentPeriodEnd: GetInvoiceServicePeriodEnd(periodInvoice),
                     StripeEventId: stripeEvent.Id,
                     EventCreatedAt: stripeEvent.Created,
                     AmountPaid: invoice.AmountPaid,

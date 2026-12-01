@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Application.Common;
 using Application.DTos.Request;
 using Application.DTos.Response;
 using Domain.Enums;
@@ -959,6 +960,44 @@ public sealed class SubscriptionRoutesTests
     }
 
     [Fact]
+    public async Task Reconcile_uses_short_window_when_stripe_has_no_period_end()
+    {
+        var (_, userId, _) = await CreateIndividualSubscriptionAsync("recon_noperiod");
+        var stripeSubId = (await _factory.GetSubscriptionStripeIdAsync(userId))!;
+
+        await _factory.SetUserSubscriptionActiveAsync(userId, cancelAtPeriodEnd: false);
+        await _factory.SetUserSubscriptionEndDateAsync(userId, DateTime.UtcNow.AddDays(-2));
+        _factory.FakePayments.Snapshots[stripeSubId] =
+            new SubscriptionSnapshot("active", null, null, false);
+
+        await _factory.ReconcileSubscriptionsAsync();
+
+        var (status, endDate, _) = await _factory.GetUserSubscriptionDetailsAsync(userId);
+        status.Should().Be(Domain.Enums.SubscriptionStatus.Active);
+        endDate.Should().NotBeNull();
+        endDate!.Value.Should().BeCloseTo(
+            DateTime.UtcNow.Add(SubscriptionTiming.RenewalGrace), TimeSpan.FromMinutes(2));
+    }
+
+    [Fact]
+    public async Task Reconcile_consumes_trial_fingerprint_when_trial_converts_to_active()
+    {
+        var (_, userId, _) = await CreateIndividualSubscriptionAsync("recon_fingerprint");
+        var stripeSubId = (await _factory.GetSubscriptionStripeIdAsync(userId))!;
+
+        (await _factory.GetUserFingerprintTrialEndAsync(userId)).Should().NotBeNull();
+        await _factory.SetUserSubscriptionEndDateAsync(userId, DateTime.UtcNow.AddDays(-2));
+        _factory.FakePayments.Snapshots[stripeSubId] =
+            new SubscriptionSnapshot("active", DateTime.UtcNow.AddDays(30), null, false);
+
+        await _factory.ReconcileSubscriptionsAsync();
+
+        var (status, _, _) = await _factory.GetUserSubscriptionDetailsAsync(userId);
+        status.Should().Be(Domain.Enums.SubscriptionStatus.Active);
+        (await _factory.GetUserFingerprintTrialEndAsync(userId)).Should().BeNull();
+    }
+
+    [Fact]
     public async Task Reconcile_leaves_null_end_date_without_stripe_id_untouched()
     {
         var (_, userId, _) = await CreateIndividualSubscriptionAsync("recon_legacy");
@@ -1108,6 +1147,7 @@ public sealed class SubscriptionRoutesTests
 
         await _factory.SetUserSubscriptionActiveAsync(userId, cancelAtPeriodEnd: false);
         await _factory.SetUserSubscriptionEndDateAsync(userId, DateTime.UtcNow.AddDays(-1));
+        _factory.FakePayments.Snapshots[stripeSubId] = new SubscriptionSnapshot("past_due", null, null, false);
 
         var cancel = await client.PostAsync("/api/subscriptions/cancel", null);
         cancel.StatusCode.Should().Be(HttpStatusCode.NoContent);
@@ -1117,6 +1157,59 @@ public sealed class SubscriptionRoutesTests
         var (status, _, cancelAtPeriodEnd) = await _factory.GetUserSubscriptionDetailsAsync(userId);
         status.Should().Be(Domain.Enums.SubscriptionStatus.Canceled);
         cancelAtPeriodEnd.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Cancel_after_local_period_end_keeps_paid_period_when_stripe_renewed()
+    {
+        var (client, userId, _) = await CreateIndividualSubscriptionAsync("cancel_renewed");
+        var stripeSubId = (await _factory.GetSubscriptionStripeIdAsync(userId))!;
+
+        await _factory.SetUserSubscriptionActiveAsync(userId, cancelAtPeriodEnd: false);
+        await _factory.SetUserSubscriptionEndDateAsync(userId, DateTime.UtcNow.AddMinutes(-1));
+
+        var paidUntil = DateTime.UtcNow.AddDays(30);
+        _factory.FakePayments.Snapshots[stripeSubId] =
+            new SubscriptionSnapshot("active", paidUntil, null, false);
+
+        var cancel = await client.PostAsync("/api/subscriptions/cancel", null);
+        cancel.StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        _factory.FakePayments.ImmediateCancels.Should().NotContain(stripeSubId);
+        _factory.FakePayments.CancelAtPeriodEndRequests.Should().Contain(stripeSubId);
+
+        var (status, endDate, cancelAtPeriodEnd) = await _factory.GetUserSubscriptionDetailsAsync(userId);
+        status.Should().Be(Domain.Enums.SubscriptionStatus.Active);
+        endDate.Should().NotBeNull();
+        endDate!.Value.Should().BeCloseTo(paidUntil, TimeSpan.FromSeconds(5));
+        cancelAtPeriodEnd.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Cancel_company_after_local_period_end_keeps_paid_period_when_stripe_renewed()
+    {
+        var (client, companyId) = await CreateCompanyAsync("cancelco_renewed");
+        await _factory.SeedCompanySubscriptionAsync(companyId);
+        var stripeSubId = (await _factory.GetCompanySubscriptionStripeIdAsync(companyId))!;
+
+        await _factory.SetCompanySubscriptionStatusAsync(companyId, Domain.Enums.SubscriptionStatus.Active);
+        await _factory.SetCompanySubscriptionEndDateAsync(companyId, DateTime.UtcNow.AddMinutes(-1));
+
+        var paidUntil = DateTime.UtcNow.AddDays(30);
+        _factory.FakePayments.Snapshots[stripeSubId] =
+            new SubscriptionSnapshot("active", paidUntil, null, false);
+
+        var cancel = await client.PostAsync($"/api/subscriptions/company/{companyId}/cancel", null);
+        cancel.StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        _factory.FakePayments.ImmediateCancels.Should().NotContain(stripeSubId);
+        _factory.FakePayments.CancelAtPeriodEndRequests.Should().Contain(stripeSubId);
+
+        var (status, endDate, cancelAtPeriodEnd) = await _factory.GetCompanySubscriptionDetailsAsync(companyId);
+        status.Should().Be(Domain.Enums.SubscriptionStatus.Active);
+        endDate.Should().NotBeNull();
+        endDate!.Value.Should().BeCloseTo(paidUntil, TimeSpan.FromSeconds(5));
+        cancelAtPeriodEnd.Should().BeTrue();
     }
 
     [Fact]

@@ -217,15 +217,13 @@ public class AdminUserService : IAdminUserService
         var cutoff = now - SubscriptionTiming.RenewalGrace;
 
         var individualIds = await _db.UserSubscriptions
-            .Where(s => (s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                        (s.EndDate == null || s.EndDate > cutoff))
+            .Where(SubscriptionQueries.IsActiveUser(cutoff))
             .Select(s => s.UserId)
             .Distinct()
             .ToListAsync(ct);
 
         var companyIds = await _db.CompanySubscriptions
-            .Where(s => (s.Status == SubscriptionStatus.Trial || s.Status == SubscriptionStatus.Active) &&
-                        (s.EndDate == null || s.EndDate > cutoff))
+            .Where(SubscriptionQueries.IsActiveCompany(cutoff))
             .Select(s => s.CompanyId)
             .Distinct()
             .ToListAsync(ct);
